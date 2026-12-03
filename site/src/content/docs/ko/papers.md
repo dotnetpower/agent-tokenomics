@@ -1,6 +1,6 @@
 ---
 created: 2026-11-03
-updated: 2026-11-06
+updated: 2026-12-03
 dateSource: git
 title: 논문
 description: 토큰 절약과 관련된 논문 75편을 학회 등급과 인용 수 순으로 정리했습니다.
@@ -45,8 +45,8 @@ sidebar:
 | 에이전트 비용과 컨텍스트 관리 | 9 | [원인 분리](../agent-tokenomics/02-isolate/), [개선](../agent-tokenomics/04-improve/), [TokenEconomizer 사례 연구](../agent-tokenomics/case-tokeneconomizer/) |
 | 도구 선택과 스키마 크기 | 3 | [MCP 감사](../copilot-tokenomics/09-mcp-audit/), [개선](../agent-tokenomics/04-improve/) |
 | 지침/컨텍스트 파일 | 1 | [지침과 도구](../copilot-tokenomics/04-instructions-and-tools/) |
-| 메모리와 요약 | 4 | [원인 입증](../agent-tokenomics/03-prove/), [개선: 컨텍스트 압축](../agent-tokenomics/04-improve/#compaction-without-losing-the-cache) |
-| 평가와 통계 | 5 | [원인 입증](../agent-tokenomics/03-prove/), [결과](../agent-tokenomics/05-result/) |
+| 메모리와 요약 | 4 | [문제 검증](../agent-tokenomics/03-prove/), [개선: 컨텍스트 압축](../agent-tokenomics/04-improve/#compaction-without-losing-the-cache) |
+| 평가와 통계 | 5 | [문제 검증](../agent-tokenomics/03-prove/), [결과](../agent-tokenomics/05-result/) |
 | 서베이 | 5 | [참고 자료](../resources/) |
 
 ## 순위표

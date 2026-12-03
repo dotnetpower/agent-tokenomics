@@ -1,6 +1,6 @@
 ---
 created: 2026-11-03
-updated: 2026-11-06
+updated: 2026-12-03
 dateSource: git
 title: 리소스
 description: 토큰을 절약하는 데 도움이 되는 리포지토리, 논문, 문서입니다. 2026-11-03에 존재 여부를 확인하여 엄선했습니다.
@@ -8,9 +8,9 @@ sidebar:
   order: 90
 ---
 
-엄선한 목록입니다. 모든 링크는 **2026-11-03**에 확인했습니다. 목록에 포함했다고 해서 **추천하는 것은 아닙니다**.
-각 프로젝트의 절감 수치는 제작자가 직접 밝힌 주장이며, 이 문서에서 재현하지 않았습니다. 사용할 때는 자신의 작업으로
-벤치마크하고, 비용과 함께 품질 지표도 추적하세요([Agent Tokenomics](../agent-tokenomics/) 참조).
+**2026-11-03**에 링크를 확인해 정리한 참고 목록이며, 목록에 포함됐다고 해서 공식 추천을 뜻하지는 않습니다.
+각 프로젝트의 절감 수치는 제작자가 공개한 내용이며 이 저장소에서 별도로 재현하지 않았습니다. 도입 전에 자신의 작업으로
+테스트하고 비용과 함께 품질 지표도 확인하세요([Agent Tokenomics](../agent-tokenomics/) 참조).
 
 :::caution
 프록시, 게이트웨이, 압축 도구는 에이전트와 모델 사이에 위치하므로 **프롬프트와 코드를 볼 수 있습니다**.
@@ -79,7 +79,7 @@ sidebar:
 
 | 프로젝트 | 기능 |
 |---------|--------------|
-| [tokprof](https://github.com/dotnetpower/agent-tokenomics/tree/main/profiler)(이 저장소) | 코드를 수정하지 않고 호출마다 입력 토큰을 시스템 프롬프트, 이력, 사용자 프롬프트, 도구 항목으로 분해합니다. 초기 개발 단계입니다. |
+| [tokprof](https://github.com/dotnetpower/agent-tokenomics/tree/main/profiler)(이 저장소) | 코드를 수정하지 않고 eBPF·로컬 게이트웨이·런타임 훅으로 호출별 입력 토큰을 시스템 프롬프트, 이력, 사용자 프롬프트, 도구 항목으로 분해하는 독립 실행형 Rust 프로파일러(`pip install tokprof`)입니다. |
 | [alexgreensh/token-optimizer](https://github.com/alexgreensh/token-optimizer) | 에이전트 세션에서 "유령 토큰"과 컨텍스트 품질 저하를 찾아냅니다. |
 | [activeing123/mcptoon](https://github.com/activeing123/mcptoon) | 도구 검색과 컨텍스트 압축을 목표로 하는 MCP 게이트웨이 CLI입니다. |
 | [ccusage/ccusage](https://github.com/ccusage/ccusage) | 로컬 Claude Code 로그로 사용량과 비용 보고서를 만듭니다. |

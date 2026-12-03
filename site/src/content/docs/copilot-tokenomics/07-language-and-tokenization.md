@@ -1,6 +1,6 @@
 ---
 created: 2026-11-03
-updated: 2026-11-19
+updated: 2026-12-03
 dateSource: git
 title: Language and tokenization
 description: Why the same sentence costs different token counts in different languages, and what to do about it.
@@ -10,7 +10,7 @@ sidebar:
   order: 7
 ---
 
-> **Scope: public documentation reviewed on 2026-11-19.** Prices, policies, UI, and settings can change. Check the original source for your client/version/harness. This date does not claim a new installation, billing, or model-quality experiment.
+> **Checked against public documentation on 2026-11-19.** Pricing, UI, and settings can change; verify against the linked sources for your client and harness.
 
 ## Problem
 
@@ -47,7 +47,13 @@ The [Korean script](https://github.com/dotnetpower/agent-tokenomics/blob/main/ex
 
 ## How to verify
 
-Hold task, model/effort, acceptance checks, and cache conditions comparable. Compare native-language, English, and concise native-language prompts in [the baseline record](../02-measure-usage/). Preserve failures and use **not exposed** for unavailable usage.
+Hold task, model/effort, acceptance checks, and cache conditions comparable. Compare native-language, English, and concise native-language prompts in a table like below (and record full details in [the baseline record](../02-measure-usage/)). Preserve failures and use **not exposed** for unavailable usage.
+
+| Prompt variant | Model / tokenizer | Input tokens | Output & reasoning tokens | Retries | Task success |
+|---|---|---:|---:|---:|---|
+| Native prompt | `model / encoding` | Not measured | Not measured | 0 | Pass / Fail |
+| Concise native prompt | `model / encoding` | Not measured | Not measured | 0 | Pass / Fail |
+| English prompt | `model / encoding` | Not measured | Not measured | 0 | Pass / Fail |
 
 ## Trade-offs
 

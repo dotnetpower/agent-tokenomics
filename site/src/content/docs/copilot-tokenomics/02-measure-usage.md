@@ -1,6 +1,6 @@
 ---
 created: 2026-11-03
-updated: 2026-11-19
+updated: 2026-12-03
 dateSource: git
 title: Measure your usage
 description: "Measure GitHub Copilot tokenomics and AI credit spend in VS Code using Agent Debug Logs, Cache Explorer, context window controls, and cctx usage telemetry."
@@ -10,7 +10,7 @@ sidebar:
   order: 2
 ---
 
-> **Scope: public documentation reviewed on 2026-11-19.** Prices, policies, UI, and settings can change. Check the original source for your client/version/harness. This date does not claim a new installation, billing, or model-quality experiment.
+> **Checked against public documentation on 2026-11-19.** Pricing, UI, and settings can change; verify against the linked sources for your client and harness.
 
 ## Problem
 
@@ -29,17 +29,17 @@ Follow [the official capture setup](https://code.visualstudio.com/docs/agents/ag
 
 ## How to verify
 
-Copy this unmeasured baseline template and repeat the same task while changing one variable:
+Copy this baseline template and repeat the same task while changing one variable (the illustrative column shows the expected format, not a real measurement):
 
-| Field | Baseline | Candidate |
-|---|---|---|
-| Task / acceptance checks / revision | Not recorded | Not recorded |
-| Client / version / harness / model / effort | Not recorded | Not recorded |
-| Authentication / billing mode | Not recorded | Not recorded |
-| Input / cached input / writes / inclusive output | Not measured | Not measured |
-| Actual credits or provider cost / elapsed time | Not measured | Not measured |
-| Retries / child calls / checks passed | Not measured | Not measured |
-| Reported cache state and metric denominator | Not recorded | Not recorded |
+| Field | Example (illustrative) | Baseline | Candidate |
+|---|---|---|---|
+| Task / acceptance checks / revision | `fix login bug · pytest 12 · abc1234` | Not recorded | Not recorded |
+| Client / version / harness / model / effort | `VS Code · Copilot · Sonnet · medium` | Not recorded | Not recorded |
+| Authentication / billing mode | `GitHub AI Credits (individual)` | Not recorded | Not recorded |
+| Input / cached input / writes / inclusive output | `42k / 31k / 0 / 2.4k (session)` | Not measured | Not measured |
+| Actual credits or provider cost / elapsed time | `18 credits · 95s` | Not measured | Not measured |
+| Retries / child calls / checks passed | `1 retry · 0 child · 12/12 passed` | Not measured | Not measured |
+| Reported cache state and metric denominator | `cache hit · per session` | Not recorded | Not recorded |
 
 State whether each reading is per call, turn, session, or account. Repeat representative tasks; fresh chats do not guarantee cold caches. Keep a change only if quality holds.
 

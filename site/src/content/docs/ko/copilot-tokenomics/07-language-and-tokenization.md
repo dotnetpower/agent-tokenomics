@@ -1,6 +1,6 @@
 ---
 created: 2026-11-03
-updated: 2026-11-19
+updated: 2026-12-03
 dateSource: git
 title: 언어와 토큰화
 description: 같은 문장도 언어에 따라 토큰 수가 달라지는 이유와 대응 방법을 설명합니다.
@@ -10,7 +10,7 @@ sidebar:
   order: 7
 ---
 
-> **적용 기준: 2026-11-19 공개 문서 검토.** 가격·정책·화면·설정은 바뀔 수 있습니다. 클라이언트·버전·하네스에 맞는 원문을 확인합니다. 이 날짜는 설치 환경·실청구·모델 품질 실험을 새로 재현했다는 뜻이 아닙니다.
+> **기준일: 2026-11-19 (공개 문서 확인).** 가격·화면·설정은 바뀔 수 있으므로 사용 중인 클라이언트와 하네스에 맞는 원문 링크를 함께 확인하세요.
 
 ## 문제
 
@@ -44,11 +44,19 @@ python3 examples/formula_prompt.py --lang ko
 <a id="hugging-face-customer-support-and-counseling-benchmark"></a>
 ### Hugging Face 고객 지원·상담 비교
 
-[한국어 스크립트](https://github.com/dotnetpower/agent-tokenomics/blob/main/examples/formula_prompt_ko.py)와 [테스트](https://github.com/dotnetpower/agent-tokenomics/blob/main/examples/test_formula_prompt.py)는 인식한 슬롯과 토큰 감소를 확인합니다. 슬롯을 복구하거나 원문으로 되돌릴 수도 있으므로 **모델 이해도 검사가 아닙니다.** 재현 시 데이터셋·리비전·행을 기록하고 슬롯 보존을 의미 정확도로 일반화하지 않습니다. 이번 수정에서 새로운 모델 품질·실시간 데이터셋 벤치마크를 수행했다고 주장하지 않습니다.
+[한국어 스크립트](https://github.com/dotnetpower/agent-tokenomics/blob/main/examples/formula_prompt_ko.py)와 [테스트](https://github.com/dotnetpower/agent-tokenomics/blob/main/examples/test_formula_prompt.py)는 인식한 슬롯과 토큰 감소를 확인합니다. 슬롯을 복구하거나 원문으로 되돌릴 수도 있으므로 **모델 이해도 검사는 아닙니다.** 재현할 때는 데이터셋·리비전·행을 함께 기록하고, 슬롯 보존율과 모델 응답 품질을 별도로 확인하세요.
 
 ## 확인 방법
 
-작업, 모델·강도, 합격 검사, 캐시 조건을 비교 가능하게 유지합니다. 모국어·영어·간결한 모국어 프롬프트를 [기준선 기록](../02-measure-usage/)으로 비교합니다. 실패도 포함하며 사용량 비공개 항목은 **확인 불가**로 기록합니다.
+작업, 모델·강도, 합격 검사, 캐시 조건을 같게 맞춘 뒤 아래 표 형식으로 모국어·영어·간결한 모국어 프롬프트를 비교합니다. 실패 실행도 포함하고 비공개 항목은 **확인 불가**로 기록합니다.
+
+| 프롬프트 유형 | 모델·토크나이저 | 입력 토큰 | 출력·추론 토큰 | 재시도 | 작업 성공 |
+|---|---|---|---|---:|---|
+| 한국어 원문 | `모델명 / 인코딩` | 미측정 | 미측정 | 0 | 통과 / 실패 |
+| 간결한 한국어 | `모델명 / 인코딩` | 미측정 | 미측정 | 0 | 통과 / 실패 |
+| 영어 | `모델명 / 인코딩` | 미측정 | 미측정 | 0 | 통과 / 실패 |
+
+세부 비교 항목은 [기준선 기록](../02-measure-usage/)을 참고합니다.
 
 ## 절충점
 
@@ -56,7 +64,7 @@ python3 examples/formula_prompt.py --lang ko
 
 ## 추가 자료(논문)
 
-학회 등급, 인용 수 순으로 정렬했습니다. 각 연구 결과는 가설이므로 사용자의 워크로드에서 검증해야 합니다. 전체 목록은 [논문](../../papers/)을 참고하세요.
+게재 유형(심사 게재 논문 우선, 이후 프리프린트)과 인용 수 순으로 정렬했습니다. 논문 결과는 참고 가설이므로 각자의 워크로드에서 직접 확인하세요. 전체 목록은 [논문](../../papers/)을 참고하세요.
 
 - [Neural Machine Translation of Rare Words with Subword Units](https://arxiv.org/abs/1508.07909) - ACL 2015, 인용 9,243회. 대부분의 LLM 토크나이저의 기반이 되는 서브워드(BPE) 단위를 제안했습니다.
 - [Language Model Tokenizers Introduce Unfairness Between Languages](https://arxiv.org/abs/2305.15425) - NeurIPS 2023, 인용 319회. 같은 텍스트라도 언어에 따라 토큰 길이가 크게 달라짐을 보여 줍니다.

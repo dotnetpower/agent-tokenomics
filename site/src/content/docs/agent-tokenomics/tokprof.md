@@ -1,6 +1,6 @@
 ---
 created: 2026-11-06
-updated: 2026-11-11
+updated: 2026-12-03
 dateSource: git
 title: "tokprof: Install & Usage"
 description: Install tokprof from PyPI and profile LLM agent token usage per session, turn, and call without changing agent code.
@@ -10,7 +10,7 @@ sidebar:
   order: 6
 ---
 
-[`tokprof`](https://pypi.org/project/tokprof/) is a standalone native Rust single-binary profiler that decomposes the **input tokens of every LLM call** into system prompt, conversation history, current user prompt, and tool-related content (definitions, calls, results, response schemas) — without modifying agent code and without adding dependencies to your agent's project.
+[`tokprof`](https://pypi.org/project/tokprof/) is a standalone native Rust single-binary profiler that decomposes the **input tokens of every LLM call** into system prompt, conversation history, current user prompt, and tool-related content (definitions, calls, results, response schemas) — without modifying agent code and without adding dependencies to your agent's project. By default, `.tokprof/*.jsonl` stores secret-redacted prompt/response previews alongside token counts; pass `--no-content` if you want token counts and hashes without storing prompt or response text.
 
 ## 1. Install
 
@@ -170,7 +170,7 @@ tokprof run --exclude-host telemetry.corp -- python my_agent.py
 
 - **Never recorded:** HTTP headers (`Authorization`, `x-api-key`) or API keys.
 - **File permissions:** All `.tokprof/` files are written with mode `0600`.
-- **Omit prompt text:** Pass `--no-content` (`tokprof start --no-content` or `tokprof run --no-content -- ...`) to record only token counts, byte lengths, and salted SHA-256 hashes without storing prompt or response text.
+- **Do not store prompt/response text:** Pass `--no-content` (`tokprof start --no-content` or `tokprof run --no-content -- ...`) to record only token counts, byte lengths, and salted SHA-256 hashes without storing prompt or response text.
 
 ---
 
@@ -263,9 +263,9 @@ tokprof pull --workspace <WORKSPACE_ID> --cloud usgov --since 24h
 
 | Layer | Limit / Threshold | Behavior when exceeded | Impact on token counts & hashes |
 |-------|-------------------|------------------------|---------------------------------|
-| **1. Gateway & Hook Capture** | Gateway: **64 MB** (`MAX_BODY`)<br>Python/Node hooks: **32 MB** (`_CAP`) | Captures full request and streaming SSE response bodies up to 32–64 MB without dropping frames. | **100% exact** |
-| **2. Per-Segment Stored Preview Cap** | **32,768 chars** per segment (`MAX_SEGMENT_TEXT_CHARS`) | Token count (`tokens`), character length (`chars`), and salted SHA-256 fingerprint (`hash`) are computed on the **entire original text first** before capping the stored preview string (`text`) at 32,768 chars with `... [truncated, N chars total]`. | **100% exact** (tokenization happens before preview truncation) |
-| **3. App Insights 32 KB Property Limit** | **32 KB (32,768 B)** per `Properties` / `Message` column | • Single-pass `parse_or_repair_json` repairs JSON cut off mid-string/object and marks `... [truncated by App Insights]`.<br>• Setting `TOKPROF_STDOUT_LOG=1` enables the gzip+base64 `[TOKPROF_CHUNK]` bridge (20 KB per line), recovering **100 KB+ prompts with 0% loss**. | Unrepaired tail is attributed to `residual`; **100% exact** with chunk bridge |
+| **1. Gateway & Hook Capture** | Gateway: **64 MB** (`MAX_BODY`)<br>Python/Node hooks: **32 MB** (`_CAP`) | Captures full request and streaming SSE response bodies up to 32–64 MB without dropping frames. | **Exact within buffer cap** (bodies above the cap are truncated) |
+| **2. Per-Segment Stored Preview Cap** | **32,768 chars** per segment (`MAX_SEGMENT_TEXT_CHARS`) | Token count (`tokens`), character length (`chars`), and salted SHA-256 fingerprint (`hash`) are computed on the **entire captured text first** before capping the stored preview string (`text`) at 32,768 chars with `... [truncated, N chars total]`. | **Exact on captured text** (tokenization runs before preview truncation) |
+| **3. App Insights 32 KB Property Limit** | **32 KB (32,768 B)** per `Properties` / `Message` column | • Single-pass `parse_or_repair_json` repairs JSON cut off mid-string/object and marks `... [truncated by App Insights]`.<br>• Setting `TOKPROF_STDOUT_LOG=1` enables the gzip+base64 `[TOKPROF_CHUNK]` bridge (20 KB per line), recovering **100 KB+ prompts** when all emitted chunks are collected intact. | Unrepaired tail is attributed to `residual`; **full recovery** when all chunks arrive intact |
 | **4. Log Analytics Query Result Limit** | **500,000 rows** or **64 MB** (`ResponsePayloadTooLarge`) | • Requests `Accept-Encoding: gzip, deflate, br` (reducing transfer size by ~97.7%).<br>• On `ResponsePayloadTooLarge`, automatically retries with `\| take 20000` and falls back to `AppDependencies`-only.<br>• Supports explicit `--limit <ROWS>` and `--usage-only`. | Safe fallback prevents query failure |
 
 #### Three modes for including or excluding prompts

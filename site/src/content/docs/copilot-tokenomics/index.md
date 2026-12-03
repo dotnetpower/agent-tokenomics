@@ -1,6 +1,6 @@
 ---
 created: 2026-11-03
-updated: 2026-11-19
+updated: 2026-12-03
 dateSource: git
 title: "Copilot Tokenomics (Token Economics)"
 description: "Practical tokenomics and token economics for GitHub Copilot in VS Code: save tokens and AI credits, trim MCP overhead, and speed up coding with cctx."
@@ -8,7 +8,7 @@ track: copilot
 verified: 2026-11-19
 ---
 
-> **Scope: public documentation reviewed on 2026-11-19.** Prices, policies, UI, and settings can change. Check the original source for your client/version/harness. This date does not claim a new installation, billing, or model-quality experiment.
+> **Checked against public documentation on 2026-11-19.** Pricing, policies, UI, and settings can change; verify against the linked primary sources for your client, version, and harness.
 
 ## Problem
 

@@ -1,6 +1,6 @@
 ---
 created: 2026-11-03
-updated: 2026-11-19
+updated: 2026-12-03
 dateSource: git
 title: 프롬프트와 출력 스타일
 description: 간결한 프롬프트, 구조화된 요청, 출력 제한으로 입력과 출력 비용을 줄이는 방법을 설명합니다.
@@ -10,11 +10,11 @@ sidebar:
   order: 6
 ---
 
-> **적용 기준: 2026-11-19 공개 문서 검토.** 가격·정책·화면·설정은 바뀔 수 있습니다. 클라이언트·버전·하네스에 맞는 원문을 확인합니다. 이 날짜는 설치 환경·실청구·모델 품질 실험을 새로 재현했다는 뜻이 아닙니다.
+> **기준일: 2026-11-19 (공개 문서 확인).** 가격·화면·설정은 바뀔 수 있으므로 사용 중인 클라이언트와 하네스에 맞는 원문 링크를 함께 확인하세요.
 
 ## 문제
 
-화면의 답변이 짧아졌다고 내부 추론 사용량이나 전체 세션 비용이 줄었다고 단정할 수는 없습니다. 불필요한 설명을 줄이되 요구 사항·검증·실패 보고는 보존합니다.
+화면에 표시되는 답변이 짧아졌다고 해서 내부 추론 토큰이나 전체 세션 비용까지 반드시 줄어드는 것은 아닙니다. 불필요한 설명은 줄이되 요구 사항·검증 결과·실패 보고는 남겨야 합니다.
 
 ## 조치
 
@@ -35,25 +35,27 @@ sidebar:
 <a id="4-bpe-aligned-formula-notation"></a>
 ### 4. BPE 친화적 수식 표기법
 
-로컬 [수식 측정 스크립트](https://github.com/dotnetpower/agent-tokenomics/blob/main/examples/formula_prompt_en.py)는 지정된 tiktoken 인코딩에서 산문·수식 표현을 비교합니다.
+로컬 수식 측정 스크립트([`formula_prompt.py`](https://github.com/dotnetpower/agent-tokenomics/blob/main/examples/formula_prompt.py) · [한국어 규칙](https://github.com/dotnetpower/agent-tokenomics/blob/main/examples/formula_prompt_ko.py) · [영어 규칙](https://github.com/dotnetpower/agent-tokenomics/blob/main/examples/formula_prompt_en.py))는 지정한 tiktoken 인코딩에서 산문과 수식 표기의 토큰 수를 비교합니다.
 
 ```bash
+python3 examples/formula_prompt.py --lang ko
+# 영어 예시를 비교할 때:
 python3 examples/formula_prompt.py --lang en
 ```
 
-토큰 수는 **인코딩별 텍스트 측정값**으로 해석합니다. ASCII 연산자가 모든 위치·모델에서 항상 한 토큰인 것은 아닙니다. 문자열·슬롯 보존은 의미 동등성이나 에이전트 작업 성공을 증명하지 않습니다. 측정값을 Copilot 크레딧 절감률 보장으로 바꾸지 않습니다.
+토큰 수는 **인코딩별 텍스트 측정값**으로 해석합니다. ASCII 연산자가 모든 위치와 모델에서 항상 한 토큰인 것은 아닙니다. 문자열이나 슬롯이 유지되어도 의미가 같거나 에이전트 작업이 성공한다고 볼 수는 없으므로, 이 수치를 Copilot 크레딧 절감률로 바로 환산하지 마세요.
 
 ## 확인 방법
 
-원문·간결한 프롬프트로 같은 작업을 실행합니다. 합격 조건을 모두 유지하고 [기준선 표](../02-measure-usage/)로 화면 출력, 공개되는 추론 포함 출력·추론 내역, 재시도, 크레딧, 테스트를 비교합니다.
+원문과 간결한 프롬프트로 같은 작업을 실행합니다. 합격 조건을 모두 유지하고 [기준선 표](../02-measure-usage/)로 화면 출력, 보고되는 출력·추론 토큰(추론 토큰 포함 시), 재시도, 크레딧, 테스트 결과를 비교합니다.
 
 ## 절충점
 
-설명은 학습·검토에 필요합니다. 불필요한 서술을 줄이되 증거를 줄이지 않습니다. 원문 링크가 없는 기존 발표 자료의 절감 수치는 근거로 사용하지 않으며, 인코딩 실험만으로 종단 간 품질을 입증할 수는 없습니다.
+설명은 학습과 검토에 필요합니다. 불필요한 설명은 줄이되 검토에 필요한 핵심 정보는 남깁니다. 출처를 확인할 수 없는 발표 자료의 절감 수치는 인용하지 않으며, 토큰 수 측정만으로 종단 간 작업 품질을 판단할 수는 없습니다.
 
 ## 추가 자료(논문)
 
-학회 등급, 인용 수 순으로 정렬했습니다. 각 연구 결과는 가설이므로 자신의 워크로드에서 검증해야 합니다. 전체 목록은 [논문](../../papers/)을 참고하세요.
+게재 유형(심사 게재 논문 우선, 이후 프리프린트)과 인용 수 순으로 정렬했습니다. 논문 결과는 참고 가설이므로 각자의 워크로드에서 직접 확인하세요. 전체 목록은 [논문](../../papers/)을 참고하세요.
 
 - [LongLLMLingua: Accelerating and Enhancing LLMs in Long Context Scenarios via Prompt Compression](https://arxiv.org/abs/2310.06839) - ACL 2023, 인용 658회. 긴 컨텍스트를 질문 기반으로 압축해, 정확도를 유지하거나 높이면서 비용을 줄이는 것을 목표로 합니다.
 - [LLMLingua-2: Data Distillation for Efficient and Faithful Task-Agnostic Prompt Compression](https://arxiv.org/abs/2403.12968) - ACL 2024, 인용 487회. 더 빠르고 작업에 구애받지 않는 프롬프트 압축기를 증류하여, 여러 작업에 일반화합니다.

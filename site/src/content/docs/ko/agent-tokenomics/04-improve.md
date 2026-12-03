@@ -1,6 +1,6 @@
 ---
 created: 2026-11-03
-updated: 2026-11-06
+updated: 2026-12-03
 dateSource: git
 title: "4. 개선"
 description: "LLM 에이전트 토큰 이코노믹스 4단계(개선): 마이크로 스킬, 도구 가지치기, 루프 가드, 도구 출력 축소, 프롬프트 캐싱을 실험당 하나씩 적용합니다."
@@ -15,7 +15,7 @@ sidebar:
 
 ## 수정 카탈로그
 
-| 증명된 원인 | 수정 | 참고 |
+| 확인된 원인 | 수정 | 참고 |
 |-------------|------|------|
 | 저장소 정보 반복 탐색 | 확인된 짧은 저장소 사실을 세션 시작 부분에 둡니다(지침 파일 또는 제공하는 "마이크로 스킬"). 예: 올바른 테스트 명령, 필요한 환경 변수, 생성된 파일의 위치 | 사실은 적게, 검증된 것만 유지합니다. 이후 세션에서 반박되면 해당 사실을 삭제합니다 |
 | 사용하지 않는 도구 | 도구 정의를 **가지치기**합니다. 도구를 필요할 때 로드합니다. 서브에이전트에는 좁은 도구 집합을 부여합니다 | 가지치기한 도구를 쉽게 다시 켤 수 있게 합니다 |
@@ -31,7 +31,7 @@ sidebar:
 | 모든 프롬프트에 들어가는 길고 안정적인 지식 | 항상 포함하는 텍스트 대신 필요할 때 불러오는 **스킬**로 묶습니다 | 단일 정보 출처(single source of truth)를 유지합니다 |
 | 장황한 모델 출력 | 상시 적용되는 출력 제한("코드만", 고정 형식)을 두고 구조화된 출력을 사용합니다 | 출력 토큰은 대개 입력보다 비쌉니다 |
 | 큰 정적 문서 × 호출 횟수 | 질문에 필요할 때만 참조 문서를 첨부합니다(규칙 또는 검색). 섹션으로 나누어 관련 있는 부분만 포함합니다. 도구나 스킬을 통해 필요할 때 로드합니다. 여러 번 호출되는 단계에서는 매번이 아니라 한 번만 첨부합니다 | 조건 판단은 3단계의 구성 요소 수준 평가로 검증합니다. `tokens × calls`를 측정합니다 |
-| 중복된 파이프라인 단계(팬아웃) | 결정적 검사로 단계를 건너뜁니다. 인접한 분류 단계를 한 번의 호출로 합칩니다. 가드레일과 라우팅에는 더 작은 모델을 사용합니다. 출력이 거의 쓰이지 않는 단계는 제거합니다 | 제거하는 각 단계는 3단계 평가를 통과해야 합니다. 증명될 때까지 기존 경로를 플래그 뒤에 유지합니다 |
+| 중복된 파이프라인 단계(팬아웃) | 결정적 검사로 단계를 건너뜁니다. 인접한 분류 단계를 한 번의 호출로 합칩니다. 가드레일과 라우팅에는 더 작은 모델을 사용합니다. 출력이 거의 쓰이지 않는 단계는 제거합니다 | 제거하는 각 단계는 3단계 평가를 통과해야 합니다. 검증이 끝날 때까지 기존 경로를 플래그 뒤에 유지합니다 |
 | 세션별 무제한 상태 | 내부 메시지 수를 제한하거나 최근 메시지만 유지합니다. 이후 단계에 필요한 것만 유지합니다(전체 보고서가 아닌 짧은 결과). 아래의 압축 규칙에 따라 요약합니다 | 먼저 빠진 잘라내기 로직이 없는지 찾습니다. 한 줄 수정으로 끝나는 경우가 많습니다 |
 | 짧아서 캐시할 수 없는 프롬프트 | 단계를 인접 단계에 합치거나, 규칙으로 대체하거나, 그대로 둡니다(작으므로). 최소 길이를 채우려고 내용을 부풀리지는 않습니다 | 공급자의 현재 최소 길이와 `cached_tokens`를 확인합니다 |
 | 대량 / 폴링 도구 루프 | 루프를 스크립트로 실행하고 요약만 반환합니다 | 스크립트 방식과 대화형 방식을 벤치마크합니다 |
@@ -104,7 +104,7 @@ Failures to avoid: <error signatures already seen and what fixed them>
 <a id="worked-example-multi-turn-counselor-dialogue-compaction"></a>
 ### 실전 예시: 다중 턴 상담 대화 이력 압축
 
-고객지원·상담 에이전트에서는 이전 턴의 인사말, 사과 문구, `<tool_call>` JSON 래퍼, 반복되는 세션 UUID, 마무리 멘트가 매 턴 누적됩니다. 예제에서 완료된 상담 에피소드를 BPE 친화적 상태·조치 수식 체인(`문의 -> tool(인자) => 결과 | ...`)으로 압축하면 고객 ID, 주문번호, 날짜, 금액, 송장번호, 담당자 이관 결과를 **100%** 보존하면서 대화 이력 토큰을 크게 줄일 수 있습니다. 영문 전용 예제는 [`examples/formula_prompt_en.py`](https://github.com/dotnetpower/agent-tokenomics/blob/main/examples/formula_prompt_en.py), 한국어 전용 예제는 [`examples/formula_prompt_ko.py`](https://github.com/dotnetpower/agent-tokenomics/blob/main/examples/formula_prompt_ko.py)로 분리되어 있습니다(통합 실행: [`examples/formula_prompt.py`](https://github.com/dotnetpower/agent-tokenomics/blob/main/examples/formula_prompt.py) `--lang {en,ko,all}`, 2026-11-04 확인).
+고객지원·상담 에이전트에서는 이전 턴의 인사말, 사과 문구, `<tool_call>` JSON 래퍼, 반복되는 세션 UUID, 마무리 멘트가 매 턴 누적됩니다. 아래 공개 데이터셋 샘플에서 완료된 상담 에피소드를 BPE 친화적 상태·조치 수식 체인(`문의 -> tool(인자) => 결과 | ...`)으로 압축했을 때, 테스트한 사례의 핵심 슬롯(고객 ID, 주문번호, 날짜, 금액, 송장번호, 담당자 이관 결과)을 **100%** 보존하면서 대화 이력 토큰을 크게 줄였습니다. 실제 서비스에 적용할 때는 자신의 대화 기록에서 보존율과 응답 품질을 별도로 확인하세요. 영문 전용 예제는 [`examples/formula_prompt_en.py`](https://github.com/dotnetpower/agent-tokenomics/blob/main/examples/formula_prompt_en.py), 한국어 전용 예제는 [`examples/formula_prompt_ko.py`](https://github.com/dotnetpower/agent-tokenomics/blob/main/examples/formula_prompt_ko.py)로 분리되어 있습니다(통합 실행: [`examples/formula_prompt.py`](https://github.com/dotnetpower/agent-tokenomics/blob/main/examples/formula_prompt.py) `--lang {en,ko,all}`, 2026-11-04 확인).
 
 **영문 다중 턴 채팅·상담 이력 (`examples/formula_prompt_en.py`):**
 

@@ -1,6 +1,6 @@
 ---
 created: 2026-11-03
-updated: 2026-11-19
+updated: 2026-12-03
 dateSource: git
 title: How Copilot usage is charged
 description: "Copilot tokenomics & token economics billing guide: understand GitHub AI Credits (input, cached, output token rates) vs. legacy Premium Request multipliers."
@@ -10,7 +10,7 @@ sidebar:
   order: 1
 ---
 
-> **Scope: public documentation reviewed on 2026-11-19.** Prices, policies, UI, and settings can change. Check the original source for your client/version/harness. This date does not claim a new installation, billing, or model-quality experiment.
+> **Checked against public documentation on 2026-11-19.** Pricing, UI, and settings can change; verify against the linked sources for your client and harness.
 
 ## Problem
 

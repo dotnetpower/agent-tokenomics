@@ -1,6 +1,6 @@
 ---
 created: 2026-11-06
-updated: 2026-11-12
+updated: 2026-12-03
 dateSource: git
 title: "6. Golden dataset and rubric evaluation"
 description: "Design an Excel/CSV Golden Dataset for single-turn and multi-turn LLM agents, combine keyword and intent matching, and score quality with a rubric."
@@ -95,6 +95,8 @@ To let engineers, PMs, and domain experts edit and review test cases together in
 | `candidate_response` / `candidate_tokens` | Text / integer | Post-optimization response text and token count |
 
 ### 16 Golden Dataset rows drawn from 6 public Hugging Face datasets (`sample-golden-dataset.xlsx` Sheet 1)
+
+> **Sample-only note:** The refund, labor-law, and clinical-intake rows below are illustrative test cases drawn from public datasets to show rubric structure, not current legal, policy, or medical advice. Have domain reviewers verify rules and jurisdiction before using similar rows in production.
 
 | Case (Turn) | Hugging Face dataset (`hf_row`) | Mode / Tools | `must_include_all` (slots) | `must_include_any` (synonyms) | `expected_intent` (intent rubric target) |
 |---|---|---|---|---|---|

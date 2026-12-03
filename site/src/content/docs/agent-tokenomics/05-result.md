@@ -1,6 +1,6 @@
 ---
 created: 2026-11-03
-updated: 2026-11-06
+updated: 2026-12-03
 dateSource: git
 title: "5. Result"
 description: "LLM agent tokenomics Stage 5 (Result): re-measure token cost, task pass rate (quality guardrail), and latency against baseline to decide keep or revert."
@@ -42,8 +42,9 @@ its reports.
 
 ## Decision
 
-- **Keep** if cost fell and success held. Record the change, the numbers, and the date.
-- **Revert** if success dropped or the saving is within noise.
+- **Keep** if cost fell and success, latency, and safety guardrails held. Record the change, the numbers, and the date.
+- **Hold / gather more data** if the confidence interval on pass rate is still too wide to judge safety—do not ship on an inconclusive guardrail.
+- **Revert** if success dropped, latency/safety regressed, or the saving is within noise.
 - **Iterate:** go back to stage 2 with the next-largest cause. Savings usually come from several small
   fixes, not one.
 
@@ -55,7 +56,7 @@ Cause proven:  <link to stage-3 record>
 Cost / task:   <before> -> <after>  (<delta %>)
 Success:       <before> -> <after>
 Side costs:    <included>
-Decision:      keep | revert
+Decision:      keep | hold | revert
 Next cause:    <from stage 2 ranking>
 ```
 

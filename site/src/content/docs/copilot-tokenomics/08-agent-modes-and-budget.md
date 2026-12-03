@@ -1,6 +1,6 @@
 ---
 created: 2026-11-03
-updated: 2026-11-19
+updated: 2026-12-03
 dateSource: git
 title: Agent modes and budget guards
 description: Ask vs Plan vs Agent, agent loop limits, reasoning effort, and cloud-agent setup.
@@ -10,7 +10,7 @@ sidebar:
   order: 8
 ---
 
-> **Scope: public documentation reviewed on 2026-11-19.** Prices, policies, UI, and settings can change. Check the original source for your client/version/harness. This date does not claim a new installation, billing, or model-quality experiment.
+> **Checked against public documentation on 2026-11-19.** Pricing, UI, and settings can change; verify against the linked sources for your client and harness.
 
 ## Problem
 
@@ -26,7 +26,7 @@ A mode name is not a fixed model-call count or dollar budget. Read-only research
 | Plan | Research and review an approach before implementation | A single planning pass or free work |
 | Agent implementation | Execute a bounded change and verify it | Permission to expand scope until a limit is hit |
 
-Use [the planning workflow](https://code.visualstudio.com/docs/agents/run/planning) when the approach is uncertain. Small, well-defined edits may go directly to implementation.
+Use [the planning workflow](https://code.visualstudio.com/docs/agents/run/planning) when the approach is uncertain. Small, well-defined edits can go straight to implementation with an explicit one-sentence scope (for example: "Edit only `src/auth.ts`, run `npm test -- auth`, and stop to report if another file needs changes.").
 
 ### Bound the loop
 

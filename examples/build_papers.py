@@ -100,7 +100,7 @@ LINK_TEXT_KO = {
     "Isolate": "원인 분리",
     "TokenEconomizer case study": "TokenEconomizer 사례 연구",
     "MCP audit": "MCP 감사",
-    "Prove": "원인 입증",
+    "Prove": "문제 검증",
     "Improve: compaction": "개선: 컨텍스트 압축",
     "Result": "결과",
     "Resources": "참고 자료",

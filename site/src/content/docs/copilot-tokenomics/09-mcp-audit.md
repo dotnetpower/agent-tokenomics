@@ -1,6 +1,6 @@
 ---
 created: 2026-11-03
-updated: 2026-11-19
+updated: 2026-12-03
 dateSource: git
 title: MCP audit
 description: Every enabled tool is a per-request tax. Audit servers by usage and scope them per workspace.
@@ -10,7 +10,7 @@ sidebar:
   order: 9
 ---
 
-> **Scope: public documentation reviewed on 2026-11-19.** Prices, policies, UI, and settings can change. Check the original source for your client/version/harness. This date does not claim a new installation, billing, or model-quality experiment.
+> **Checked against public documentation on 2026-11-19.** Pricing, UI, and settings can change; verify against the linked sources for your client and harness.
 
 ## Problem
 
@@ -24,6 +24,12 @@ Distinguish an installed server, a discovered tool, a loaded full schema, and an
 | Catalog | Enabled servers, discovered tools, loaded definitions where visible |
 | Actual work | Call counts, result size, failures, latency |
 | Outcome | Credits, retries, and tests/task success |
+
+Use a compact table to record each server during an audit:
+
+| MCP server | Enabled | Loaded tools | Calls on sample task | Task success | Decision (keep/disable) |
+|---|---|---:|---:|---|---|
+| `server-name` | Yes / No | Not exposed | 0 | Pass / Fail | Pending |
 
 In VS Code's Copilot harness, use [Chat: Open Customizations → Tools](https://code.visualstudio.com/docs/agents/run/tools) and inspect [actual requests](https://code.visualstudio.com/docs/agents/agent-troubleshooting/chat-debug-view). The selection persists for the harness/host and can affect other sessions; Local's controls differ. In CLI, use [/mcp and explicit tool selection](https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/add-mcp-servers). Keep repository settings reviewable and do not commit credentials.
 

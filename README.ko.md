@@ -12,8 +12,8 @@
 
 `agent-tokenomics`는 [microsoft/TokenEconomizer](https://github.com/microsoft/TokenEconomizer)에서 영감을 받아, LLM과 AI 에이전트의 **토큰 이코노믹스(Tokenomics · Token Economics, 토큰 경제학)**—즉 토큰 사용량을 측정·진단·절감하는 실용적인 방법을 두 개의 트랙과 도구로 정리한 한영([English](README.md) / 한국어) 기술 문서 저장소입니다.
 
-- **트랙 A – [Copilot 토큰 절약](https://dotnetpower.github.io/agent-tokenomics/ko/copilot-tokenomics/):** VS Code에서 GitHub Copilot을 사용할 때 토큰과 AI 크레딧 사용량을 줄이는 실천 가이드와, [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=dotnetpower.code-context-native)에서 설치해 탐색 토큰 절감·개발 속도 가속(탐색 `15.20배`, 작업 완료 시간 `-24.7%` 보고)·실시간 AIC/USD 절감 대시보드(`cctx usage` 및 상태 표시줄)를 제공하는 **[`Code Context (cctx)`](https://dotnetpower.github.io/agent-tokenomics/ko/copilot-tokenomics/cctx/)**를 다룹니다.
-- **트랙 B – [에이전트 토큰 절약](https://dotnetpower.github.io/agent-tokenomics/ko/agent-tokenomics/):** LLM 에이전트를 개발·운영하는 엔지니어를 위한 6단계 문제 해결 절차(`개념 → 진단 → 분리 → 증명 → 개선 → 결과 → 골든 데이터셋 평가`)입니다.
+- **트랙 A – [Copilot 토큰 절약](https://dotnetpower.github.io/agent-tokenomics/ko/copilot-tokenomics/):** VS Code에서 GitHub Copilot을 사용할 때 토큰과 AI 크레딧 사용량을 줄이는 실천 가이드와, [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=dotnetpower.code-context-native)에서 설치해 탐색 토큰 절감·개발 속도 가속(탐색 `15.20배`, 작업 완료 시간 `-24.7%`, 도구 호출 `-61.9%`, 턴 수 `-26.7%` 보고)·실시간 AIC/USD 절감 대시보드(`cctx usage` 및 상태 표시줄)를 제공하는 **[`Code Context (cctx)`](https://dotnetpower.github.io/agent-tokenomics/ko/copilot-tokenomics/cctx/)**를 다룹니다.
+- **트랙 B – [에이전트 토큰 절약](https://dotnetpower.github.io/agent-tokenomics/ko/agent-tokenomics/):** LLM 에이전트를 개발·운영하는 엔지니어를 위한 핵심 개념(`개념`)과 6단계 문제 해결 절차(`진단 → 분리 → 문제 검증 → 개선 → 결과 → 골든 데이터셋 평가`)입니다.
 - **[`tokprof`](https://pypi.org/project/tokprof/) (`pip install tokprof`):** 에이전트 코드를 수정하지 않고 세션별·턴별·호출별 입력 토큰을 시스템 프롬프트, 대화 이력, 사용자 프롬프트, 도구 정의·결과로 분해하고 대화형 HTML 리포트를 생성하는 독립 실행형 Rust 토큰 프로파일러입니다.
 
 > **한국어 문서 사이트:** <https://dotnetpower.github.io/agent-tokenomics/ko/> · **영문 문서 사이트:** <https://dotnetpower.github.io/agent-tokenomics/> · **LLM 색인:** [`llms.txt`](https://dotnetpower.github.io/agent-tokenomics/llms.txt) / [`llms-full.txt`](https://dotnetpower.github.io/agent-tokenomics/llms-full.txt)
@@ -53,7 +53,7 @@ tokprof -- python my_agent.py
 tokprof --lang ko
 ```
 
-자세한 설명은 [profiler/README.md](profiler/README.md) 및 [`tokprof` 설치 및 사용법 가이드](https://dotnetpower.github.io/agent-tokenomics/ko/agent-tokenomics/tokprof/)를 참조하세요.
+자세한 설명은 [profiler/README.md](profiler/README.md)(Linux eBPF 권한 안내와 로컬 기록 범위 포함) 및 [`tokprof` 설치 및 사용법 가이드](https://dotnetpower.github.io/agent-tokenomics/ko/agent-tokenomics/tokprof/)를 참조하세요.
 
 ---
 
@@ -85,7 +85,7 @@ tokprof --lang ko
 | 00 | [개념: 에이전트는 토큰을 어떻게 쓰는가](https://dotnetpower.github.io/agent-tokenomics/ko/agent-tokenomics/00-concepts/) | stateless 재전송, 에이전트 루프, 프롬프트 캐싱, 컨텍스트 열화, 도구 비용의 기본 개념 |
 | 01 | [현재 상태 진단](https://dotnetpower.github.io/agent-tokenomics/ko/agent-tokenomics/01-diagnose/) | 입력·출력·캐시 토큰, 첫 호출 고정 오버헤드, 턴별 증가 곡선의 기준선 측정 |
 | 02 | [문제 분리](https://dotnetpower.github.io/agent-tokenomics/ko/agent-tokenomics/02-isolate/) | 변수를 한 번에 하나씩 바꾸어 미사용 도구, 실패 루프, 과대한 도구 출력 등 원인 특정 |
-| 03 | [문제 증명](https://dotnetpower.github.io/agent-tokenomics/ko/agent-tokenomics/03-prove/) | 고정된 작업 집합에서 반복 실행으로 낭비 규모와 신뢰구간 정량화 |
+| 03 | [문제 검증](https://dotnetpower.github.io/agent-tokenomics/ko/agent-tokenomics/03-prove/) | 고정된 작업 집합에서 반복 실행으로 낭비 규모와 신뢰구간 정량화 |
 | 04 | [개선](https://dotnetpower.github.io/agent-tokenomics/ko/agent-tokenomics/04-improve/) | 실험당 하나의 수정 적용(마이크로 스킬, 도구 가지치기, 루프 가드, 프롬프트 캐싱) |
 | 05 | [결과](https://dotnetpower.github.io/agent-tokenomics/ko/agent-tokenomics/05-result/) | 기준선 대비 비용·성공률·지연 시간 재측정 및 유지/되돌리기 결정 |
 | 06 | [골든 데이터셋과 루브릭 평가](https://dotnetpower.github.io/agent-tokenomics/ko/agent-tokenomics/06-golden-dataset-and-rubric/) | 단일 턴·멀티턴 품질 검증을 위한 엑셀(CSV) 골든 데이터셋과 키워드·의도 하이브리드 채점 |
@@ -95,7 +95,7 @@ tokprof --lang ko
 ### 참고 자료 및 연구
 
 - **[리소스](https://dotnetpower.github.io/agent-tokenomics/ko/resources/):** 토큰 절약에 도움이 되는 오픈소스 저장소, 도구, 공식 문서 목록입니다.
-- **[논문 75선](https://dotnetpower.github.io/agent-tokenomics/ko/papers/):** 프롬프트 압축, 캐싱, 라우팅, 도구 가지치기 관련 논문 75편을 학회 등급과 인용 수 순으로 정리했습니다.
+- **[논문 75선](https://dotnetpower.github.io/agent-tokenomics/ko/papers/):** 프롬프트 압축, 캐싱, 라우팅, 도구 가지치기 관련 심사 논문과 프리프린트 75편을 게재 등급과 인용 수 순으로 정리했습니다.
 - **[용어집](https://dotnetpower.github.io/agent-tokenomics/ko/glossary/):** 문서 전반에서 사용하는 영어 ↔ 한국어 표준 기술 용어집입니다.
 
 ---
@@ -122,17 +122,17 @@ npm --prefix site exec -- playwright install chromium
 npm --prefix site run test:browser
 ```
 
-전체 HTTP 검사는 임시 서버를 시작해 색인 가능 페이지의 HTML·Markdown 응답과 디스커버리·캐시 헤더를 확인한 뒤 서버를 종료합니다. 이것만으로 운영 CDN의 동작까지 입증하지는 않습니다.
+전체 HTTP 검사는 임시 서버를 시작해 색인 가능 페이지의 HTML·Markdown 응답과 디스커버리·캐시 헤더를 확인한 뒤 서버를 종료합니다. 운영 CDN에서도 같은 동작이 유지되는지는 실제 배포 환경에서 별도로 확인해야 합니다.
 
-**GitHub Pages의 한계:** 프로젝트 사이트는 사용자 정의 응답 헤더, `Accept` 협상, 도메인 루트의 `robots.txt`·`.well-known`·IndexNow 파일을 제어할 수 없습니다. 배포 후 검사는 `check:http -- --url=https://dotnetpower.github.io/agent-tokenomics/ --static-host`로 수행하며 **전체 HTTP 에이전트 준비도는 인증하지 않습니다**. 워크플로는 실제 업로드한 산출물을 다시 검사하며 실패하면 색인 제출을 막습니다. 루트 robots 정책은 도메인 소유자의 설정이나 아래 서버 배포가 필요합니다.
+**GitHub Pages의 한계:** 프로젝트 사이트는 사용자 정의 응답 헤더, `Accept` 협상, 도메인 루트의 `robots.txt`·`.well-known`·IndexNow 파일을 제어할 수 없습니다. 배포 후 검사는 `check:http -- --url=https://dotnetpower.github.io/agent-tokenomics/ --static-host`로 수행하며, **정적 호스팅 특성상 전체 HTTP 에이전트 기능을 검증하는 검사는 아닙니다.** 워크플로는 실제 업로드한 산출물을 다시 검사하며 실패하면 색인 제출을 막습니다. 루트 robots 정책은 도메인 소유자의 설정이나 아래 서버 배포가 필요합니다.
 
 전체 요구사항을 적용하려면 Node 22에서 `npm --prefix site run serve`를 HTTPS 프록시 뒤에 배포합니다. 서버 외부 접근이 필요한 환경에서만 `HOST=0.0.0.0`을 지정하며 기본 `PORT`는 4321입니다. 서버는 빌드 디렉터리만 제공하고 실제 404/noindex, 루트 디스커버리 별칭, 올바른 MIME과 `Link` 헤더를 반환합니다. HTML과 Markdown 모두 `Vary: Accept, Accept-Encoding`, `Cache-Control: no-store`, `CDN-Cache-Control: no-store`를 사용합니다. 프록시는 헤더를 보존하고 자체 캐시를 우회해야 합니다. 원본 서버뿐 아니라 **공개 CDN URL**에서 전체 검사를 실행합니다.
 
 도메인 루트에 배포하려면 직접 제어하는 실제 도메인으로 `SITE_URL=https://your-actual-domain.example BASE_PATH=/ npm --prefix site run build`를 실행하고 같은 환경 변수로 검증합니다. 워크플로에서도 저장소 변수 `SITE_URL`·`BASE_PATH`을 사용할 수 있으며 실제 Pages 도메인·경로와 일치해야 합니다. 프로젝트 경로용 산출물을 다른 도메인에 그대로 복사하지 않습니다. 동일 산출물을 정준 도메인의 HTTP 서버에 배포한 뒤 저장소 변수 `AGENT_PREFLIGHT_URL`을 설정하면 공개 HTTP 전체 검사가 활성화됩니다.
 
-**소유권 확인과 색인 제출:** 기존 Google 확인 토큰을 유지합니다. 실제 토큰이 있을 때 빌드 변수 `PUBLIC_GOOGLE_SITE_VERIFICATION`으로 교체하거나 `PUBLIC_NAVER_SITE_VERIFICATION`으로 네이버 메타를 추가합니다. 토큰을 임의로 만들지 않습니다. 배포 후 GSC·IndexNow 자동 제출을 사용하려면 `ENABLE_INDEX_SUBMISSION=true`, Search Console 속성에 권한을 가진 서비스 계정의 비밀 `GSC_SERVICE_ACCOUNT_JSON`, 필요하면 `GSC_SITE_URL`을 설정합니다. 기본 속성은 정준 사이트 루트 URL-prefix입니다. Search Console API도 활성화해야 합니다. 워크플로는 단기 액세스 토큰을 발급받고 배포된 IndexNow 키를 확인한 뒤 명시적 `keyLocation`으로 IndexNow 배치 POST와 GSC sitemap PUT을 실행합니다. 자격 증명 누락·제출 거절은 오류로 처리합니다. 제출은 색인을 보장하지 않으며, 설정 전에는 자동 제출이 비활성화됩니다.
+**소유권 확인과 색인 제출:** 기존 Google 확인 토큰을 유지합니다. 실제 토큰이 있을 때 빌드 변수 `PUBLIC_GOOGLE_SITE_VERIFICATION`으로 교체하거나 `PUBLIC_NAVER_SITE_VERIFICATION`으로 네이버 메타를 추가합니다. 토큰을 임의로 만들지 않습니다. 배포 후 GSC·IndexNow 자동 제출을 사용하려면 `ENABLE_INDEX_SUBMISSION=true`, Search Console 속성에 권한을 가진 서비스 계정의 비밀 `GSC_SERVICE_ACCOUNT_JSON`, 필요하면 `GSC_SITE_URL`을 설정합니다. 기본 속성은 정준 사이트 루트 URL-prefix입니다. Search Console API도 활성화해야 합니다. 워크플로는 단기 액세스 토큰을 발급받고 배포된 IndexNow 키를 확인한 뒤 명시적 `keyLocation`으로 IndexNow 배치 POST와 GSC sitemap PUT을 실행합니다. 자격 증명 누락·제출 거절은 오류로 처리합니다. 제출 후 실제 색인 여부는 검색 엔진의 처리에 따라 달라지며, 설정 전에는 자동 제출이 비활성화됩니다.
 
-**레이아웃 안정성:** 요약과 컨텍스트 예산 체커에 공간을 예약합니다. 체커는 사용자가 측정한 토큰 수만 계산하며 기본값은 가상 예시임을 표시합니다. 브라우저 게이트는 영어·한국어의 데스크톱·모바일 화면에서 폰트 로드 후 실험실 `CLS < 0.10`, 재계산 시 위젯 높이 유지, 잘못된 입력 거절을 검사합니다. 실제 사용자 지표 달성을 단정하는 결과는 아니므로 운영 URL에서 실사용 측정을 반복합니다.
+**레이아웃 안정성:** 요약과 컨텍스트 예산 체커에 공간을 예약합니다. 체커는 사용자가 측정한 토큰 수만 계산하며 기본값은 가상 예시임을 표시합니다. 브라우저 게이트는 영어·한국어의 데스크톱·모바일 화면에서 폰트 로드 후 실험실 `CLS < 0.10`, 재계산 시 위젯 높이 유지, 잘못된 입력 거절을 검사합니다. 이 검사는 실사용 성능을 나타내지는 않으므로 운영 URL에서 실사용 측정을 반복합니다.
 
 관련 표준: [RFC 8288](https://www.rfc-editor.org/rfc/rfc8288), [RFC 9727](https://www.rfc-editor.org/rfc/rfc9727), [OpenAPI 3.1](https://spec.openapis.org/oas/v3.1.0), [IndexNow](https://www.indexnow.org/documentation), [GSC Sitemaps API](https://developers.google.com/webmaster-tools/v1/sitemaps/submit). `auth.md`는 독립적으로 읽을 수 있는 정책 문서이며 IETF 인증 표준이라고 주장하지 않습니다.
 

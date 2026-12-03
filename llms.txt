@@ -6,7 +6,7 @@
 
 This is a public documentation site, not a commerce service. No checkout, ACP/AP2, OAuth flow, or agent account issuer is offered. The read-only documentation index is generated from real published pages.
 
-Guidance is not a savings guarantee. Pricing and product behavior change; consult each page's linked primary sources and verification date. Third-party benchmark figures are reported, not independently verified here. Compare cost with task success; illustrative examples are not customer data.
+Results vary by model, provider, and workload; compare cost with task success. Pricing and product behavior change; consult each page's linked primary sources and verification date. Third-party benchmark figures are reported, not independently verified here. Illustrative examples are not customer data.
 
 GitHub Pages serves static resources under `/agent-tokenomics/`. It does not support Accept-based Markdown negotiation, custom HTTP Link headers, or domain-root discovery. Those features require the optional HTTP server behind HTTPS. Static Markdown alternates are available per page. Search/retrieval bots are allowed; training-only bots are disallowed by voluntary robots policy.
 

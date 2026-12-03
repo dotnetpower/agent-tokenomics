@@ -1,16 +1,16 @@
 ---
 created: 2026-11-06
-updated: 2026-11-19
+updated: 2026-12-03
 dateSource: git
 title: "cctx: VS Code Copilot Token Saver & Accelerator"
-description: "Install Code Context (cctx) from the VS Code Marketplace to cut Copilot lookup tokens, speed up coding tasks, and inspect live AIC/USD cost savings."
+description: "Install Code Context (cctx) from the VS Code Marketplace to scope Copilot lookups and measure local index latency alongside session credits."
 track: copilot
 verified: 2026-11-19
 sidebar:
   order: 11
 ---
 
-> **Scope: public documentation reviewed on 2026-11-19.** Prices, policies, UI, and settings can change. Check the original source for your client/version/harness. This date does not claim a new installation, billing, or model-quality experiment.
+> **Checked against public documentation on 2026-11-19.** Pricing, UI, and settings can change; verify against the linked sources for your client and harness.
 
 ## Problem
 
@@ -31,6 +31,11 @@ Keep source access policy, secret exclusions, and workspace trust boundaries int
 ## How to verify
 
 Use scoped built-in search/read as the baseline, not a deliberately oversized whole-file dump. Hold task, revision, model/effort, and acceptance checks fixed. Compare cold and warm lookup latency separately from full-session credits, retries, and success.
+
+| Setup | Index state (cold/warm) | Lookup latency | Session credits | Retries | Task success |
+|---|---|---:|---:|---:|---|
+| Scoped built-in search | N/A | Not measured | Not measured | 0 | Pass / Fail |
+| With `cctx` | Cold / Warm | Not measured | Not measured | 0 | Pass / Fail |
 
 | Signal | Meaning | Not equivalent to |
 |---|---|---|

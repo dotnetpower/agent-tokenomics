@@ -1,6 +1,6 @@
 ---
 created: 2026-11-03
-updated: 2026-11-19
+updated: 2026-12-03
 dateSource: git
 title: 에이전트 모드와 예산 가드
 description: Ask, Plan, Agent 모드의 차이, 에이전트 루프 제한, 추론 강도, 클라우드 에이전트 설정을 설명합니다.
@@ -10,7 +10,7 @@ sidebar:
   order: 8
 ---
 
-> **적용 기준: 2026-11-19 공개 문서 검토.** 가격·정책·화면·설정은 바뀔 수 있습니다. 클라이언트·버전·하네스에 맞는 원문을 확인합니다. 이 날짜는 설치 환경·실청구·모델 품질 실험을 새로 재현했다는 뜻이 아닙니다.
+> **기준일: 2026-11-19 (공개 문서 확인).** 가격·화면·설정은 바뀔 수 있으므로 사용 중인 클라이언트와 하네스에 맞는 원문 링크를 함께 확인하세요.
 
 ## 문제
 
@@ -26,7 +26,7 @@ sidebar:
 | Plan | 구현 전 조사하고 접근 방식 검토 | 한 번의 계획 호출이나 무료 작업 |
 | Agent 구현 | 한정된 수정과 검증 실행 | 한도에 닿을 때까지 범위를 넓혀도 된다는 허가 |
 
-접근 방식이 불확실하면 [계획 작업 흐름](https://code.visualstudio.com/docs/agents/run/planning)을 사용합니다. 작고 명확한 수정은 바로 구현할 수 있습니다.
+접근 방식이 불확실하면 [계획 작업 흐름](https://code.visualstudio.com/docs/agents/run/planning)을 사용합니다. 작고 명확한 수정은 파일 범위·검증 명령·중단 조건을 한 문장으로 한정해 바로 실행할 수 있습니다(예: “`src/auth.ts`만 수정하고 `npm test -- auth`를 통과시키세요. 다른 파일 수정이 필요하면 먼저 멈추고 알려 주세요.”).
 
 ### 루프를 제한합니다
 
@@ -38,7 +38,7 @@ stop and report the blocker, attempts, and unresolved checks.
 Do not silently skip failed verification.
 ```
 
-이는 **프롬프트 지시**이지 강제 지출 한도가 아닙니다. `chat.agent.maxRequests`의 제공 여부·의미·기본값은 설치 버전과 하네스에 맞는 [현재 설정 참조](https://code.visualstudio.com/docs/copilot/reference/copilot-settings)에서 확인합니다. 이 문서는 보편적인 기본값을 단정하지 않습니다. Copilot 하네스·Agent Host를 Local과 동일하게 취급하지 않습니다.
+이는 **프롬프트 지시**이지 강제 지출 한도가 아닙니다. `chat.agent.maxRequests`의 제공 여부·의미·기본값은 버전과 하네스에 따라 다르므로 [현재 설정 참조](https://code.visualstudio.com/docs/copilot/reference/copilot-settings)에서 사용 중인 환경의 값을 확인하세요. Copilot 하네스·Agent Host와 Local은 동작이 다를 수 있습니다.
 
 ### 한도의 적용 범위
 

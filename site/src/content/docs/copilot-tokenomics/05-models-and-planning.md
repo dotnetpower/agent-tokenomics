@@ -1,6 +1,6 @@
 ---
 created: 2026-11-03
-updated: 2026-11-19
+updated: 2026-12-03
 dateSource: git
 title: Models, planning, delegation
 description: "Optimize LLM token economics in VS Code Copilot: choose models by cost per completed task, plan before coding, and isolate exploration in subagents."
@@ -10,7 +10,7 @@ sidebar:
   order: 5
 ---
 
-> **Scope: public documentation reviewed on 2026-11-19.** Prices, policies, UI, and settings can change. Check the original source for your client/version/harness. This date does not claim a new installation, billing, or model-quality experiment.
+> **Checked against public documentation on 2026-11-19.** Pricing, UI, and settings can change; verify against the linked sources for your client and harness.
 
 ## Problem
 
@@ -42,7 +42,7 @@ Higher reasoning effort can help difficult tasks while consuming more tokens. De
 
 ## Further reading (papers)
 
-Ordered by venue tier, then citations. Findings are hypotheses to verify on your own workload; see the full list in [Papers](../../papers/).
+Ordered by venue tier (peer-reviewed venues first, then preprints) and citations within each tier. Findings are hypotheses to verify on your own workload; see the full list in [Papers](../../papers/).
 
 - [FrugalGPT: How to Use Large Language Models While Reducing Cost and Improving Performance](https://arxiv.org/abs/2305.05176) - TMLR 2023, 1,247 citations. Selects and cascades LLMs to approach a strong model's quality at lower cost.
 - [Hybrid LLM: Cost-Efficient and Quality-Aware Query Routing](https://arxiv.org/abs/2404.14618) - ICLR 2024, 519 citations. A router predicts query difficulty and sends easy queries to a smaller model.

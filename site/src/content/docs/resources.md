@@ -1,6 +1,6 @@
 ---
 created: 2026-11-03
-updated: 2026-11-06
+updated: 2026-12-03
 dateSource: git
 title: Resources
 description: Repositories, papers, and docs for saving tokens. Curated and checked for existence on 2026-11-03.
@@ -79,7 +79,7 @@ Read the license and data-handling notes, and review before using them with priv
 
 | Project | What it does |
 |---------|--------------|
-| [tokprof](https://github.com/dotnetpower/agent-tokenomics/tree/main/profiler) (this repository) | Breaks each call's input tokens down by system prompt, history, user prompt, and tool content without code changes; early development. |
+| [tokprof](https://github.com/dotnetpower/agent-tokenomics/tree/main/profiler) (this repository) | Standalone native Rust profiler (`pip install tokprof`) that breaks each LLM call's input tokens into system prompt, history, user prompt, and tool content via eBPF, local gateway, or runtime hooks without changing agent code. |
 | [alexgreensh/token-optimizer](https://github.com/alexgreensh/token-optimizer) | Finds "ghost tokens" and context-quality decay in agent sessions. |
 | [activeing123/mcptoon](https://github.com/activeing123/mcptoon) | MCP gateway CLI aimed at tool discovery and context compression. |
 | [ccusage/ccusage](https://github.com/ccusage/ccusage) | Usage and cost reports from local Claude Code logs. |

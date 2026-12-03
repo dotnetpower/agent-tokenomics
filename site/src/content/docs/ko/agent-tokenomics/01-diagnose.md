@@ -1,6 +1,6 @@
 ---
 created: 2026-11-03
-updated: 2026-11-19
+updated: 2026-12-03
 dateSource: git
 title: "1. 현재 상태 진단"
 description: "LLM 에이전트 토큰 이코노믹스 1단계(진단): 요청별 입력·캐시·출력·추론 토큰, 첫 호출 고정 오버헤드, 턴별 컨텍스트 증가 곡선을 측정합니다."
@@ -64,7 +64,7 @@ sidebar:
 tokprof export run.jsonl --out legacy.jsonl
 ```
 
-마스킹만으로 공유 안전이 보장되지는 않으므로 로그를 먼저 검토하세요.
+마스킹만으로는 민감 정보가 완전히 제거되지 않을 수 있으므로 공유 전에 로그를 직접 검토하세요.
 
 VS Code에서 GitHub Copilot을 사용하나요? 위 플랫폼은 Copilot을 계측하지 않습니다.
 [Agent Debug Logs와 Cache Explorer](../../copilot-tokenomics/02-measure-usage/)를 사용하세요.

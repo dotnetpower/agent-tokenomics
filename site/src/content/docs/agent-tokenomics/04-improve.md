@@ -1,6 +1,6 @@
 ---
 created: 2026-11-03
-updated: 2026-11-06
+updated: 2026-12-03
 dateSource: git
 title: "4. Improve"
 description: "LLM agent tokenomics Stage 4 (Improve): apply one targeted fix per experiment — micro-skills, tool pruning, loop guards, output truncation, or prompt caching."
@@ -100,7 +100,7 @@ Failures to avoid: <error signatures already seen and what fixed them>
 
 ### Worked example: multi-turn counselor dialogue compaction
 
-In customer-support and counseling agents, older dialogue turns repeat greetings, apologies, raw `<tool_call>` JSON wrappers, duplicate session UUIDs, and closing boilerplate. Compacting completed episodes into a BPE-aligned chain (`intent -> tool(args) => outcome | ...`) cuts multi-turn history tokens while retaining **100%** of customer IDs, order IDs, dates, prices, tracking numbers, and escalation outcomes. English examples live in [`examples/formula_prompt_en.py`](https://github.com/dotnetpower/agent-tokenomics/blob/main/examples/formula_prompt_en.py) and Korean examples live in [`examples/formula_prompt_ko.py`](https://github.com/dotnetpower/agent-tokenomics/blob/main/examples/formula_prompt_ko.py) (unified runner: [`examples/formula_prompt.py`](https://github.com/dotnetpower/agent-tokenomics/blob/main/examples/formula_prompt.py) `--lang {en,ko,all}`, verified 2026-11-04):
+In customer-support and counseling agents, older dialogue turns repeat greetings, apologies, raw `<tool_call>` JSON wrappers, duplicate session UUIDs, and closing boilerplate. Compacting completed episodes into a BPE-aligned chain (`intent -> tool(args) => outcome | ...`) cut multi-turn history tokens across the tested public dataset rows below while retaining **100%** of the tracked slots (customer IDs, order IDs, dates, prices, tracking numbers, and escalation outcomes) in those samples; verify retention on your own transcripts before adopting it in production. English examples live in [`examples/formula_prompt_en.py`](https://github.com/dotnetpower/agent-tokenomics/blob/main/examples/formula_prompt_en.py) and Korean examples live in [`examples/formula_prompt_ko.py`](https://github.com/dotnetpower/agent-tokenomics/blob/main/examples/formula_prompt_ko.py) (unified runner: [`examples/formula_prompt.py`](https://github.com/dotnetpower/agent-tokenomics/blob/main/examples/formula_prompt.py) `--lang {en,ko,all}`, verified 2026-11-04):
 
 **English multi-turn chat & support dialogues (`examples/formula_prompt_en.py`):**
 

@@ -1,6 +1,6 @@
 ---
 created: 2026-11-03
-updated: 2026-11-06
+updated: 2026-12-03
 dateSource: git
 title: "0. Concepts: Tokenomics & Token Economics for LLM Agents"
 description: "Core concepts of LLM tokenomics and token economics: stateless re-sending, request anatomy, agent loop fan-out, pricing, prompt caching, and context rot."
@@ -48,6 +48,8 @@ Each step is a billed model call, and each call re-sends all earlier content. Ov
 ```text
 input tokens ≈ n × prefix + Σ(history and tool results accumulated before each step)
 ```
+
+*(Assumes the system prompt and tool definitions stay roughly stable across steps; if prompts or tool sets change per step, sum each step's own prefix.)*
 
 The first term grows linearly with steps; the second grows faster than linearly because every step adds to
 what all later steps re-send. This is why **fewer steps**, **smaller results**, and **smaller prefixes** all pay
@@ -101,12 +103,13 @@ request). Anything large and attached to several steps (or to a step that is cal
 | Dimension | What it is | Why it matters |
 |-----------|------------|----------------|
 | Uncached input tokens | Input processed from scratch | Full input price |
-| **Cached input tokens** | Input served from the provider's prompt cache | Billed at a reduced rate on most providers |
+| **Cached input tokens (reads)** | Input served from the provider's prompt cache | Billed at a reduced rate on most providers |
+| **Cache write tokens** *(provider-dependent)* | New prefix written into the prompt cache | Some providers charge a write multiplier (e.g., `1.25×`–`2.0×`) above base input |
 | Output tokens (incl. reasoning) | Everything the model generates | Usually priced higher per token than input |
 
 Rates differ by provider and model, and change; read the current price list of the model you use instead of
 relying on a ratio from an article. Total cost for a request is
-`uncached_in × p_in + cached_in × p_cached + out × p_out`, summed over all requests.
+`uncached_in × p_in + cached_in × p_cached + cache_write_in × p_write + out × p_out` (with `cache_write_in = 0` when no separate write charge applies), summed over all requests.
 
 **Cost is not the only goal.** Decide which you are optimizing, because the metrics differ:
 

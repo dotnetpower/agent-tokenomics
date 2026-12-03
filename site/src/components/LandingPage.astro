@@ -38,15 +38,15 @@ const demoReportUrl = `${base}demo/tokprof-sample.html`;
         )}
       </h1>
       <dl class="answer-capsule">
-        <dt>{isKo ? "어디서 시작하나요?" : "Where should I start?"}</dt>
+        <dt>{isKo ? "어디서 시작합니까?" : "Where should I start?"}</dt>
         <dd>{isKo ? "Copilot 사용자는 트랙 A, 에이전트 개발자는 트랙 B에서 시작합니다." : "Choose Track A for Copilot use or Track B for agents you build."}</dd>
-        <dt>{isKo ? "절감은 어떻게 판단하나요?" : "What counts as a saving?"}</dt>
-        <dd>{isKo ? "토큰 비용과 작업 성공률을 함께 비교합니다. 절감률을 보장하지 않습니다." : "Compare token cost and task success together. Savings are not guaranteed."}</dd>
+        <dt>{isKo ? "절감은 어떻게 판단합니까?" : "What counts as a saving?"}</dt>
+        <dd>{isKo ? "토큰 비용과 작업 성공률을 함께 비교합니다. 실제 효과는 모델과 작업에 따라 다릅니다." : "Compare token cost and task success together; actual savings vary by model and workload."}</dd>
       </dl>
       <a href="#faq">{isKo ? "토큰 비용 관련 자주 묻는 질문" : "Common questions about token cost"}</a>
       <p>{isKo
-        ? "외부 벤치마크는 보고된 수치이며 이 사이트에서 독립 검증하지 않았습니다. 모델·제품 동작은 각 문서의 출처와 확인 날짜를 기준으로 검토합니다."
-        : "External benchmarks are reported, not independently verified here. Check each guide's sources and verification date for model and product behavior."}</p>
+        ? "외부 벤치마크는 출처가 공개한 수치이며, 모델·제품 동작은 각 문서의 원문 링크와 확인 날짜를 기준으로 안내합니다."
+        : "External benchmarks are reported by their authors; check each guide's linked sources and verification date for current model and product behavior."}</p>
       <p class="at-hero-subtitle">
         {isKo
           ? "LLM과 AI 에이전트를 위한 실전 토큰 이코노믹스(Tokenomics · Token Economics, 토큰 경제학) 가이드입니다. VS Code에서 GitHub Copilot을 사용하는 개발자(트랙 A)는 마켓플레이스 확장 cctx로 탐색 토큰을 줄이고 개발 속도를 가속하며, 에이전트를 개발·운영하는 엔지니어(트랙 B)는 코드 수정 없는 프로파일러 tokprof로 LLM 호출을 분석하고 비용과 품질을 검증할 수 있습니다."

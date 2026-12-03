@@ -1,6 +1,6 @@
 ---
 created: 2026-11-06
-updated: 2026-11-11
+updated: 2026-12-03
 dateSource: git
 title: "tokprof: 설치 및 사용법"
 description: PyPI에서 tokprof를 설치하고 에이전트 코드 수정 없이 세션별, 턴별, 호출별 LLM 토큰 사용량을 분석합니다.
@@ -10,7 +10,7 @@ sidebar:
   order: 6
 ---
 
-[`tokprof`](https://pypi.org/project/tokprof/)는 에이전트 코드를 수정하거나 에이전트 프로젝트에 패키지를 추가하지 않고 **모든 LLM 호출의 입력 토큰**을 시스템 프롬프트, 대화 이력, 현재 사용자 프롬프트, 도구 관련 항목(정의, 호출, 결과, 응답 스키마)으로 분해하는 독립 실행형 네이티브 Rust 단일 바이너리 프로파일러입니다.
+[`tokprof`](https://pypi.org/project/tokprof/)는 에이전트 코드를 수정하거나 에이전트 프로젝트에 패키지를 추가하지 않고 **모든 LLM 호출의 입력 토큰**을 시스템 프롬프트, 대화 이력, 현재 사용자 프롬프트, 도구 관련 항목(정의, 호출, 결과, 응답 스키마)으로 분해하는 독립 실행형 네이티브 Rust 단일 바이너리 프로파일러입니다. 기본 설정에서는 `.tokprof/*.jsonl`에 비밀값이 마스킹된 프롬프트·응답 미리보기도 함께 저장되며, 텍스트를 남기지 않으려면 `--no-content`를 지정하면 됩니다.
 
 <a id="1-install"></a>
 ## 1. 설치
@@ -182,7 +182,7 @@ tokprof run --exclude-host telemetry.corp -- python my_agent.py
 
 - **저장하지 않는 항목**: HTTP 헤더(`Authorization`, `x-api-key`)와 API 키는 절대 기록하지 않습니다.
 - **파일 권한**: `.tokprof/` 아래의 모든 파일은 `0600`(소유자만 읽기·쓰기) 권한으로 생성됩니다.
-- **프롬프트 원문 제외**: `--no-content`(`tokprof start --no-content` 또는 `tokprof run --no-content -- ...`)를 지정하면 프롬프트·응답 원문을 저장하지 않고 토큰 수, 길이, 솔트 처리된 SHA-256 해시만 기록합니다.
+- **프롬프트·응답 텍스트 저장 안 함**: `--no-content`(`tokprof start --no-content` 또는 `tokprof run --no-content -- ...`)를 지정하면 프롬프트·응답 텍스트를 저장하지 않고 토큰 수, 길이, 솔트 처리된 SHA-256 해시만 기록합니다.
 
 ---
 
@@ -283,9 +283,9 @@ tokprof pull --workspace <WORKSPACE_ID> --cloud usgov --since 24h
 
 | 보호 계층 | 한도 / 임계치 | 한도 초과 시 동작 방식 | 토큰 수 및 해시 정확도 영향 |
 |-----------|---------------|------------------------|------------------------------|
-| **1. 게이트웨이 및 훅 캡처** | 게이트웨이: **64 MB** (`MAX_BODY`)<br>Python/Node 훅: **32 MB** (`_CAP`) | 최대 32~64 MB 크기의 요청 본문과 SSE 스트리밍 응답을 유실 없이 수집합니다. | **100% 정확** |
-| **2. 세그먼트별 저장 텍스트 상한** | 세그먼트당 **32,768 문자** (`MAX_SEGMENT_TEXT_CHARS`) | **토큰 수(`tokens`), 글자 수(`chars`), SHA-256 해시(`hash`)를 절단 전 원본 전체에 대해 먼저 계산**한 뒤, 디스크(`.jsonl`/`.html`)에 저장하는 미리보기 텍스트(`text`)만 32,768자에서 자르고 `... [truncated, N chars total]` 표시를 남깁니다. | **100% 정확** (미리보기 절단 전에 토큰 계산 완료) |
-| **3. App Insights 32KB 컬럼 한도** | `Properties` / `Message` 컬럼당 **32 KB (32,768 B)** | • 단일 패스 `parse_or_repair_json`이 문자열/객체 중간에서 잘린 JSON을 복구해 앞부분 세그먼트를 살리고 `... [truncated by App Insights]`를 표시합니다.<br>• 에이전트에 `TOKPROF_STDOUT_LOG=1`을 켜면 20KB 단위 Gzip+Base64 `[TOKPROF_CHUNK]` 브리지로 **100KB+ 대형 프롬프트도 손실 0%로 복원**합니다. | 기본 로깅 시 절단 이후 구간은 `residual`로 귀속 / 청크 브리지 사용 시 **100% 정확** |
+| **1. 게이트웨이 및 훅 캡처** | 게이트웨이: **64 MB** (`MAX_BODY`)<br>Python/Node 훅: **32 MB** (`_CAP`) | 최대 32~64 MB 크기의 요청 본문과 SSE 스트리밍 응답을 유실 없이 수집합니다. | **버퍼 한도 내 정확** (초과 본문은 절단) |
+| **2. 세그먼트별 저장 텍스트 상한** | 세그먼트당 **32,768 문자** (`MAX_SEGMENT_TEXT_CHARS`) | **토큰 수(`tokens`), 글자 수(`chars`), SHA-256 해시(`hash`)를 절단 전 수집 원문 전체에 대해 먼저 계산**한 뒤, 디스크(`.jsonl`/`.html`)에 저장하는 미리보기 텍스트(`text`)만 32,768자에서 자르고 `... [truncated, N chars total]` 표시를 남깁니다. | **수집 원문 기준 정확** (미리보기 절단 전에 토큰 계산 완료) |
+| **3. App Insights 32KB 컬럼 한도** | `Properties` / `Message` 컬럼당 **32 KB (32,768 B)** | • 단일 패스 `parse_or_repair_json`이 문자열/객체 중간에서 잘린 JSON을 복구해 앞부분 세그먼트를 살리고 `... [truncated by App Insights]`를 표시합니다.<br>• 에이전트에 `TOKPROF_STDOUT_LOG=1`을 켜면 20KB 단위 Gzip+Base64 `[TOKPROF_CHUNK]` 브리지로 청크가 정상 수집·재조립되는 범위에서 **100KB+ 대형 프롬프트 원문을 복원**합니다. | 기본 로깅 시 절단 이후 구간은 `residual`로 귀속 / 청크 정상 수집 시 **원문 복원** |
 | **4. Log Analytics 쿼리 결과 한도** | 단일 쿼리당 **500,000 행** 또는 **64 MB** (`ResponsePayloadTooLarge`) | • `Accept-Encoding: gzip, deflate, br`로 응답을 수신해 네트워크 전송 크기를 **약 97.7% 축소**합니다.<br>• `ResponsePayloadTooLarge` 발생 시 자동으로 `\| take 20000` 상한을 붙여 재시도하고, 그래도 초과하면 `AppDependencies` 전용 쿼리로 안전하게 폴백합니다.<br>• `--limit <행수>` 및 `--usage-only` 수동 제한도 지원합니다. | 안전 폴백으로 쿼리 실패 방지 |
 
 <a id="three-modes-for-including-or-excluding-prompts"></a>
@@ -325,7 +325,7 @@ tokprof pull --workspace <WORKSPACE_ID> --since 7d --usage-only --limit 50000
    # 기본(full-prompts) 실행 시:
    tokprof: content verification — mode=full-prompts, segments_with_text=1400/1400, stored_prompt_chars=1000580, stored_response_chars=74890, 32k_preview_capped=0, appinsights_32kb_repaired=0
 
-   # --no-content 실행 시 (1,400개 세그먼트는 그대로 유지되면서 저장된 글자 수가 0자임을 즉시 증명):
+   # --no-content 실행 시 (1,400개 세그먼트는 그대로 유지되면서 저장된 글자 수가 0자임을 바로 확인):
    tokprof: content verification — mode=no-content, segments_with_text=0/1400, stored_prompt_chars=0, stored_response_chars=0, 32k_preview_capped=0, appinsights_32kb_repaired=0
 
    # --usage-only 실행 시:

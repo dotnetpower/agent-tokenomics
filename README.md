@@ -12,8 +12,8 @@
 
 `agent-tokenomics` is a bilingual (English / [한국어](README.ko.md)) **tokenomics (token economics)** engineering guide and toolkit for measuring, diagnosing, and reducing LLM token consumption across two tracks, inspired by [microsoft/TokenEconomizer](https://github.com/microsoft/TokenEconomizer):
 
-- **Track A – [Copilot Tokenomics](https://dotnetpower.github.io/agent-tokenomics/copilot-tokenomics/):** Practical levers to reduce token and AI Credit usage in everyday VS Code GitHub Copilot workflows, plus **[`Code Context (cctx)`](https://dotnetpower.github.io/agent-tokenomics/copilot-tokenomics/cctx/)** ([VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=dotnetpower.code-context-native)) to cut lookup tokens, accelerate coding tasks (`15.20×` faster retrieval, `-24.7%` task wall time, as reported), and view live AIC/USD savings in the status bar and `cctx usage`.
-- **Track B – [Agent Tokenomics](https://dotnetpower.github.io/agent-tokenomics/agent-tokenomics/):** A 6-stage troubleshooting procedure for engineers who build or operate LLM agents (`Concepts → Diagnose → Isolate → Prove → Improve → Result → Golden Dataset Rubric`).
+- **Track A – [Copilot Tokenomics](https://dotnetpower.github.io/agent-tokenomics/copilot-tokenomics/):** Practical levers to reduce token and AI Credit usage in everyday VS Code GitHub Copilot workflows, plus **[`Code Context (cctx)`](https://dotnetpower.github.io/agent-tokenomics/copilot-tokenomics/cctx/)** ([VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=dotnetpower.code-context-native)) to cut lookup tokens, accelerate coding tasks (`15.20×` faster retrieval, `-24.7%` task wall time, `-61.9%` tool calls, `-26.7%` turns, as reported), and view live AIC/USD savings in the status bar and `cctx usage`.
+- **Track B – [Agent Tokenomics](https://dotnetpower.github.io/agent-tokenomics/agent-tokenomics/):** Core mental model (`Concepts`) followed by a 6-stage troubleshooting procedure for engineers who build or operate LLM agents (`Diagnose → Isolate → Prove → Improve → Result → Golden Dataset Rubric`).
 - **[`tokprof`](https://pypi.org/project/tokprof/) (`pip install tokprof`):** A standalone, zero-code native Rust token profiler that attributes every LLM call's input tokens to system prompt, conversation history, user prompt, and tool definitions/results, and renders an interactive HTML Edition Dossier.
 
 > **Live documentation:** <https://dotnetpower.github.io/agent-tokenomics/> · **한국어 문서:** <https://dotnetpower.github.io/agent-tokenomics/ko/> · **LLM index:** [`llms.txt`](https://dotnetpower.github.io/agent-tokenomics/llms.txt) / [`llms-full.txt`](https://dotnetpower.github.io/agent-tokenomics/llms-full.txt)
@@ -52,7 +52,7 @@ tokprof stop                           # prints terminal breakdown + writes .tok
 tokprof -- python my_agent.py
 ```
 
-See [profiler/README.md](profiler/README.md) and the [full `tokprof` documentation](https://dotnetpower.github.io/agent-tokenomics/agent-tokenomics/tokprof/).
+See [profiler/README.md](profiler/README.md) (including Linux eBPF permissions and what request fields are captured locally) and the [full `tokprof` documentation](https://dotnetpower.github.io/agent-tokenomics/agent-tokenomics/tokprof/).
 
 ---
 

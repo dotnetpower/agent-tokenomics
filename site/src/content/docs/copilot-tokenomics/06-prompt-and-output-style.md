@@ -1,6 +1,6 @@
 ---
 created: 2026-11-03
-updated: 2026-11-19
+updated: 2026-12-03
 dateSource: git
 title: Prompt and output style
 description: Shorter prompts, structured requests, and capped output - the levers on both sides of the request.
@@ -10,7 +10,7 @@ sidebar:
   order: 6
 ---
 
-> **Scope: public documentation reviewed on 2026-11-19.** Prices, policies, UI, and settings can change. Check the original source for your client/version/harness. This date does not claim a new installation, billing, or model-quality experiment.
+> **Checked against public documentation on 2026-11-19.** Pricing, UI, and settings can change; verify against the linked sources for your client and harness.
 
 ## Problem
 
@@ -34,10 +34,12 @@ Prefer clear bullets over invented shorthand. Shorter wording can omit negation,
 
 ### 4. BPE-aligned formula notation
 
-The local [formula measurement script](https://github.com/dotnetpower/agent-tokenomics/blob/main/examples/formula_prompt_en.py) compares prose and formula representations using specified tiktoken encodings:
+The local formula measurement script ([`formula_prompt.py`](https://github.com/dotnetpower/agent-tokenomics/blob/main/examples/formula_prompt.py), with [English](https://github.com/dotnetpower/agent-tokenomics/blob/main/examples/formula_prompt_en.py) and [Korean](https://github.com/dotnetpower/agent-tokenomics/blob/main/examples/formula_prompt_ko.py) rule sets) compares prose and formula representations using specified tiktoken encodings:
 
 ```bash
 python3 examples/formula_prompt.py --lang en
+# For Korean prompts:
+python3 examples/formula_prompt.py --lang ko
 ```
 
 Treat its token counts as **encoding-specific text measurements**. ASCII operators are not always one token in every position or model. Retained strings/slots do not demonstrate semantic equivalence or successful agent behavior. Do not turn these measurements into a promised Copilot credit-saving percentage.

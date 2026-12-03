@@ -1,6 +1,6 @@
 ---
 created: 2026-11-03
-updated: 2026-11-06
+updated: 2026-12-03
 dateSource: git
 title: "3. Prove the problem"
 description: "LLM agent tokenomics Stage 3 (Prove): reproduce token waste on a frozen task set and quantify cost and confidence intervals across repeat runs."
@@ -38,7 +38,7 @@ If the spread between repetitions is larger than the effect, run more repetition
 
 For a deterministic fixed-prefix reduction, such as a **synthetic** 2,000-token drop, 3–5 repeats per task can establish the size of the token-count change if the observed spread is small; variable effects require checking the spread and repeating as needed. This is not enough to establish success-rate parity.
 
-For a 3–5 percentage-point change in Pass@1, use a substantially larger fixed task set and calculate a paired confidence interval or power analysis before deciding. A 20–50+ task subset can be an exploratory starting point, **not** a sufficient sample-size guarantee: small differences can require hundreds or more tasks depending on paired outcomes, desired power, and the equivalence margin. Report the uncertainty and leave the guardrail inconclusive when it is too wide ([Adding Error Bars to Evals](https://arxiv.org/abs/2411.00640)).
+Distinguish **difference detection** (spotting a 3–5 percentage-point drop in Pass@1) from **equivalence testing** (showing the new run stays within a predeclared margin of the baseline). Both require substantially larger fixed task sets than 3–5 repeats, and the required count differs by test type, paired outcomes, desired power, and margin. A 20–50+ task subset is an exploratory starting point rather than a guaranteed sufficient sample—small differences or tight equivalence margins often require hundreds of tasks. Compute a paired confidence interval or power analysis before deciding, and leave the guardrail inconclusive when the interval is too wide ([Adding Error Bars to Evals](https://arxiv.org/abs/2411.00640)).
 
 ## When the fix is lossy (summaries, compaction)
 

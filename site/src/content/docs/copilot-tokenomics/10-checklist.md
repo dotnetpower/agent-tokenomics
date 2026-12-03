@@ -1,6 +1,6 @@
 ---
 created: 2026-11-03
-updated: 2026-11-19
+updated: 2026-12-03
 dateSource: git
 title: Checklist
 description: "One-page Copilot tokenomics checklist: high-impact habits before, during, and after VS Code GitHub Copilot sessions to cut token and AI credit spend."
@@ -10,7 +10,7 @@ sidebar:
   order: 10
 ---
 
-> **Scope: public documentation reviewed on 2026-11-19.** Prices, policies, UI, and settings can change. Check the original source for your client/version/harness. This date does not claim a new installation, billing, or model-quality experiment.
+> **Checked against public documentation on 2026-11-19.** Pricing, UI, and settings can change; verify against the linked sources for your client and harness.
 
 ## Before a session
 
@@ -26,7 +26,7 @@ sidebar:
 - [ ] Use focused search and complete relevant definitions; bound new outputs.
 - [ ] Keep exit status, warnings, test counts, and unresolved failures.
 - [ ] Use planning for uncertainty and subagents for substantial independent work.
-- [ ] Count parent and child usage once; record retries.
+- [ ] Count parent and child (subagent) usage once without double-counting, and record retries ([measure usage](../02-measure-usage/)).
 - [ ] Compact when useful; verify critical decisions survived.
 - [ ] Distinguish prompt retry guards, supported request limits, and enforced budgets.
 
