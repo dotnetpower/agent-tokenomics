@@ -72,7 +72,8 @@ pub fn run_doctor_with_format(as_json: bool) -> i32 {
         "gateway binds 127.0.0.1 on a free port".to_string(),
     ));
     let counter = get_counter(Some("gpt-4o"), true);
-    rows.push(("token counter", true, counter.method));
+    let counter_ok = counter.count("hello world") > 0;
+    rows.push(("token counter", counter_ok, counter.method));
     let node = which_exe("node");
     rows.push((
         "node (for Node-based agents)",

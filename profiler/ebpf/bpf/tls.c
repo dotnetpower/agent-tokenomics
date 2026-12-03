@@ -606,4 +606,138 @@ int raw_sys_exit(struct bpf_raw_tracepoint_args *ctx)
 	return 0;
 }
 
+// Rust rustls:
+//   Write: CommonState::send_plain_non_buffering(&mut self, data: OutboundChunks<'_>, ...) -> usize
+//          (or CommonState::send_plain). PARM1 is &mut CommonState (shared with read as ssl key),
+//          PARM2 is &OutboundChunks (4 x u64): word[0]==0 => Single(ptr=word[1], len=word[2]);
+//          word[0]!=0 => Multiple(iov_ptr=word[0], iov_cnt=word[1], start=word[2], end=word[3]).
+//   Read:  CommonState::take_received_plaintext(&mut self, payload: Payload<'_>)
+//          PARM1 is &mut CommonState, PARM2 is &Payload (3 x u64): both Owned(Vec<u8>) and
+//          Borrowed(&[u8]) store ptr at +8 (word[1]) and len at +16 (word[2]).
+struct rustls_write_args {
+	__u64 ssl;
+	__u64 buf;      // Single: data ptr; Multiple: iovec array ptr
+	__u64 num;      // Single: byte len; Multiple: iovec count
+	__u64 start;    // Multiple: leading byte offset in first iovec
+	__u32 is_multi;
+	__u32 pad;
+};
+
+struct {
+	__uint(type, BPF_MAP_TYPE_HASH);
+	__uint(max_entries, 16384);
+	__type(key, __u64);
+	__type(value, struct rustls_write_args);
+} rustls_active SEC(".maps");
+
+SEC("uprobe/rustls_write")
+int rustls_write_enter(struct pt_regs *ctx)
+{
+	struct rustls_write_args a = {};
+	__u64 w[4] = {};
+	__u64 id = bpf_get_current_pid_tgid();
+	__u32 tgid;
+
+	if (!watching(&tgid))
+		return 0;
+	if (bpf_probe_read_user(w, sizeof(w), (void *)PT_REGS_PARM2(ctx)))
+		return 0;
+	a.ssl = PT_REGS_PARM1(ctx);
+	if (w[0] == 0) {
+		a.is_multi = 0;
+		a.buf = w[1];
+		a.num = w[2];
+		if (!a.buf || a.num == 0 || a.num > 0x7fffffff)
+			return 0;
+	} else {
+		a.is_multi = 1;
+		a.buf = w[0];
+		a.num = w[1];
+		a.start = w[2];
+		if (!a.buf || a.num == 0 || a.num > 64)
+			return 0;
+	}
+	bpf_map_update_elem(&rustls_active, &id, &a, BPF_ANY);
+	return 0;
+}
+
+SEC("uretprobe/rustls_write_leave")
+int rustls_write_leave(struct pt_regs *ctx)
+{
+	__u64 id = bpf_get_current_pid_tgid();
+	struct rustls_write_args *ap = bpf_map_lookup_elem(&rustls_active, &id);
+	struct rustls_write_args a;
+	struct call_args ca = {};
+	__u64 rc = (__u64)PT_REGS_RC(ctx);
+
+	if (!ap)
+		return 0;
+	a = *ap;
+	bpf_map_delete_elem(&rustls_active, &id);
+	if (rc == 0 || rc > 0x7fffffff)
+		return 0;
+
+	ca.ssl = a.ssl;
+	ca.dir = DIR_WRITE;
+	if (!a.is_multi) {
+		__u64 n = rc < a.num ? rc : a.num;
+		if (n == 0)
+			return 0;
+		ca.buf = a.buf;
+		ca.num = n;
+		emit_all(&ca, id, (__u32)n);
+		return 0;
+	}
+
+	__u64 skip = a.start;
+	__u64 rem = rc;
+#pragma unroll
+	for (int i = 0; i < MAX_IOV; i++) {
+		struct iov v = {};
+		__u64 base, avail, n;
+
+		if ((__u64)i >= a.num || rem == 0)
+			break;
+		if (bpf_probe_read_user(&v, sizeof(v), (void *)(a.buf + (__u64)i * sizeof(v))))
+			break;
+		if (skip >= v.len) {
+			skip -= v.len;
+			continue;
+		}
+		base = v.base + skip;
+		avail = v.len - skip;
+		skip = 0;
+		n = avail < rem ? avail : rem;
+		if (n == 0)
+			continue;
+		ca.buf = base;
+		ca.num = n;
+		emit_all(&ca, id, (__u32)n);
+		rem -= n;
+	}
+	return 0;
+}
+
+SEC("uprobe/rustls_read")
+int rustls_read_enter(struct pt_regs *ctx)
+{
+	struct call_args ca = {};
+	__u64 w[3] = {};
+	__u64 id = bpf_get_current_pid_tgid();
+	__u32 tgid;
+
+	if (!watching(&tgid))
+		return 0;
+	if (bpf_probe_read_user(w, sizeof(w), (void *)PT_REGS_PARM2(ctx)))
+		return 0;
+	if (!w[1] || w[2] == 0 || w[2] > 0x7fffffff)
+		return 0;
+	ca.ssl = PT_REGS_PARM1(ctx);
+	ca.buf = w[1];
+	ca.num = w[2];
+	ca.dir = DIR_READ;
+	emit_all(&ca, id, (__u32)w[2]);
+	return 0;
+}
+
 char LICENSE[] SEC("license") = "Dual MIT/GPL";

@@ -36,6 +36,16 @@ type tlsPlainKey struct {
 	Fd  uint32
 }
 
+type tlsRustlsWriteArgs struct {
+	_       structs.HostLayout
+	Ssl     uint64
+	Buf     uint64
+	Num     uint64
+	Start   uint64
+	IsMulti uint32
+	Pad     uint32
+}
+
 type tlsSysArgs struct {
 	_   structs.HostLayout
 	Buf uint64
@@ -50,32 +60,36 @@ type tlsSysArgs struct {
 //
 // Used for safe lookups in a Collection or CollectionSpec.
 const (
-	tlsMapActive           = "active"
-	tlsMapCounters         = "counters"
-	tlsMapDropped          = "dropped"
-	tlsMapEvents           = "events"
-	tlsMapGoActive         = "go_active"
-	tlsMapPlainConns       = "plain_conns"
-	tlsMapSysActive        = "sys_active"
-	tlsMapWatched          = "watched"
-	tlsMapWatchedCgroups   = "watched_cgroups"
-	tlsProgGoTlsReadEnter  = "go_tls_read_enter"
-	tlsProgGoTlsReadRet    = "go_tls_read_ret"
-	tlsProgGoTlsWriteEnter = "go_tls_write_enter"
-	tlsProgGoTlsWriteRet   = "go_tls_write_ret"
-	tlsProgRawSysEnter     = "raw_sys_enter"
-	tlsProgRawSysExit      = "raw_sys_exit"
-	tlsProgSslLeave        = "ssl_leave"
-	tlsProgSslReadEnter    = "ssl_read_enter"
-	tlsProgSslReadExEnter  = "ssl_read_ex_enter"
-	tlsProgSslWriteEnter   = "ssl_write_enter"
-	tlsProgSslWriteExEnter = "ssl_write_ex_enter"
-	tlsVarDebugUnmatched   = "debug_unmatched"
-	tlsVarIgnoreTgid       = "ignore_tgid"
-	tlsVarNsDev            = "ns_dev"
-	tlsVarNsIno            = "ns_ino"
-	tlsVarSelfTgid         = "self_tgid"
-	tlsVarWatchAll         = "watch_all"
+	tlsMapActive            = "active"
+	tlsMapCounters          = "counters"
+	tlsMapDropped           = "dropped"
+	tlsMapEvents            = "events"
+	tlsMapGoActive          = "go_active"
+	tlsMapPlainConns        = "plain_conns"
+	tlsMapRustlsActive      = "rustls_active"
+	tlsMapSysActive         = "sys_active"
+	tlsMapWatched           = "watched"
+	tlsMapWatchedCgroups    = "watched_cgroups"
+	tlsProgGoTlsReadEnter   = "go_tls_read_enter"
+	tlsProgGoTlsReadRet     = "go_tls_read_ret"
+	tlsProgGoTlsWriteEnter  = "go_tls_write_enter"
+	tlsProgGoTlsWriteRet    = "go_tls_write_ret"
+	tlsProgRawSysEnter      = "raw_sys_enter"
+	tlsProgRawSysExit       = "raw_sys_exit"
+	tlsProgRustlsReadEnter  = "rustls_read_enter"
+	tlsProgRustlsWriteEnter = "rustls_write_enter"
+	tlsProgRustlsWriteLeave = "rustls_write_leave"
+	tlsProgSslLeave         = "ssl_leave"
+	tlsProgSslReadEnter     = "ssl_read_enter"
+	tlsProgSslReadExEnter   = "ssl_read_ex_enter"
+	tlsProgSslWriteEnter    = "ssl_write_enter"
+	tlsProgSslWriteExEnter  = "ssl_write_ex_enter"
+	tlsVarDebugUnmatched    = "debug_unmatched"
+	tlsVarIgnoreTgid        = "ignore_tgid"
+	tlsVarNsDev             = "ns_dev"
+	tlsVarNsIno             = "ns_ino"
+	tlsVarSelfTgid          = "self_tgid"
+	tlsVarWatchAll          = "watch_all"
 )
 
 // loadTls returns the embedded CollectionSpec for tls.
@@ -120,17 +134,20 @@ type tlsSpecs struct {
 //
 // It can be passed ebpf.CollectionSpec.Assign.
 type tlsProgramSpecs struct {
-	GoTlsReadEnter  *ebpf.ProgramSpec `ebpf:"go_tls_read_enter"`
-	GoTlsReadRet    *ebpf.ProgramSpec `ebpf:"go_tls_read_ret"`
-	GoTlsWriteEnter *ebpf.ProgramSpec `ebpf:"go_tls_write_enter"`
-	GoTlsWriteRet   *ebpf.ProgramSpec `ebpf:"go_tls_write_ret"`
-	RawSysEnter     *ebpf.ProgramSpec `ebpf:"raw_sys_enter"`
-	RawSysExit      *ebpf.ProgramSpec `ebpf:"raw_sys_exit"`
-	SslLeave        *ebpf.ProgramSpec `ebpf:"ssl_leave"`
-	SslReadEnter    *ebpf.ProgramSpec `ebpf:"ssl_read_enter"`
-	SslReadExEnter  *ebpf.ProgramSpec `ebpf:"ssl_read_ex_enter"`
-	SslWriteEnter   *ebpf.ProgramSpec `ebpf:"ssl_write_enter"`
-	SslWriteExEnter *ebpf.ProgramSpec `ebpf:"ssl_write_ex_enter"`
+	GoTlsReadEnter   *ebpf.ProgramSpec `ebpf:"go_tls_read_enter"`
+	GoTlsReadRet     *ebpf.ProgramSpec `ebpf:"go_tls_read_ret"`
+	GoTlsWriteEnter  *ebpf.ProgramSpec `ebpf:"go_tls_write_enter"`
+	GoTlsWriteRet    *ebpf.ProgramSpec `ebpf:"go_tls_write_ret"`
+	RawSysEnter      *ebpf.ProgramSpec `ebpf:"raw_sys_enter"`
+	RawSysExit       *ebpf.ProgramSpec `ebpf:"raw_sys_exit"`
+	RustlsReadEnter  *ebpf.ProgramSpec `ebpf:"rustls_read_enter"`
+	RustlsWriteEnter *ebpf.ProgramSpec `ebpf:"rustls_write_enter"`
+	RustlsWriteLeave *ebpf.ProgramSpec `ebpf:"rustls_write_leave"`
+	SslLeave         *ebpf.ProgramSpec `ebpf:"ssl_leave"`
+	SslReadEnter     *ebpf.ProgramSpec `ebpf:"ssl_read_enter"`
+	SslReadExEnter   *ebpf.ProgramSpec `ebpf:"ssl_read_ex_enter"`
+	SslWriteEnter    *ebpf.ProgramSpec `ebpf:"ssl_write_enter"`
+	SslWriteExEnter  *ebpf.ProgramSpec `ebpf:"ssl_write_ex_enter"`
 }
 
 // tlsMapSpecs contains maps before they are loaded into the kernel.
@@ -143,6 +160,7 @@ type tlsMapSpecs struct {
 	Events         *ebpf.MapSpec `ebpf:"events"`
 	GoActive       *ebpf.MapSpec `ebpf:"go_active"`
 	PlainConns     *ebpf.MapSpec `ebpf:"plain_conns"`
+	RustlsActive   *ebpf.MapSpec `ebpf:"rustls_active"`
 	SysActive      *ebpf.MapSpec `ebpf:"sys_active"`
 	Watched        *ebpf.MapSpec `ebpf:"watched"`
 	WatchedCgroups *ebpf.MapSpec `ebpf:"watched_cgroups"`
@@ -186,6 +204,7 @@ type tlsMaps struct {
 	Events         *ebpf.Map `ebpf:"events"`
 	GoActive       *ebpf.Map `ebpf:"go_active"`
 	PlainConns     *ebpf.Map `ebpf:"plain_conns"`
+	RustlsActive   *ebpf.Map `ebpf:"rustls_active"`
 	SysActive      *ebpf.Map `ebpf:"sys_active"`
 	Watched        *ebpf.Map `ebpf:"watched"`
 	WatchedCgroups *ebpf.Map `ebpf:"watched_cgroups"`
@@ -199,6 +218,7 @@ func (m *tlsMaps) Close() error {
 		m.Events,
 		m.GoActive,
 		m.PlainConns,
+		m.RustlsActive,
 		m.SysActive,
 		m.Watched,
 		m.WatchedCgroups,
@@ -221,17 +241,20 @@ type tlsVariables struct {
 //
 // It can be passed to loadTlsObjects or ebpf.CollectionSpec.LoadAndAssign.
 type tlsPrograms struct {
-	GoTlsReadEnter  *ebpf.Program `ebpf:"go_tls_read_enter"`
-	GoTlsReadRet    *ebpf.Program `ebpf:"go_tls_read_ret"`
-	GoTlsWriteEnter *ebpf.Program `ebpf:"go_tls_write_enter"`
-	GoTlsWriteRet   *ebpf.Program `ebpf:"go_tls_write_ret"`
-	RawSysEnter     *ebpf.Program `ebpf:"raw_sys_enter"`
-	RawSysExit      *ebpf.Program `ebpf:"raw_sys_exit"`
-	SslLeave        *ebpf.Program `ebpf:"ssl_leave"`
-	SslReadEnter    *ebpf.Program `ebpf:"ssl_read_enter"`
-	SslReadExEnter  *ebpf.Program `ebpf:"ssl_read_ex_enter"`
-	SslWriteEnter   *ebpf.Program `ebpf:"ssl_write_enter"`
-	SslWriteExEnter *ebpf.Program `ebpf:"ssl_write_ex_enter"`
+	GoTlsReadEnter   *ebpf.Program `ebpf:"go_tls_read_enter"`
+	GoTlsReadRet     *ebpf.Program `ebpf:"go_tls_read_ret"`
+	GoTlsWriteEnter  *ebpf.Program `ebpf:"go_tls_write_enter"`
+	GoTlsWriteRet    *ebpf.Program `ebpf:"go_tls_write_ret"`
+	RawSysEnter      *ebpf.Program `ebpf:"raw_sys_enter"`
+	RawSysExit       *ebpf.Program `ebpf:"raw_sys_exit"`
+	RustlsReadEnter  *ebpf.Program `ebpf:"rustls_read_enter"`
+	RustlsWriteEnter *ebpf.Program `ebpf:"rustls_write_enter"`
+	RustlsWriteLeave *ebpf.Program `ebpf:"rustls_write_leave"`
+	SslLeave         *ebpf.Program `ebpf:"ssl_leave"`
+	SslReadEnter     *ebpf.Program `ebpf:"ssl_read_enter"`
+	SslReadExEnter   *ebpf.Program `ebpf:"ssl_read_ex_enter"`
+	SslWriteEnter    *ebpf.Program `ebpf:"ssl_write_enter"`
+	SslWriteExEnter  *ebpf.Program `ebpf:"ssl_write_ex_enter"`
 }
 
 func (p *tlsPrograms) Close() error {
@@ -242,6 +265,9 @@ func (p *tlsPrograms) Close() error {
 		p.GoTlsWriteRet,
 		p.RawSysEnter,
 		p.RawSysExit,
+		p.RustlsReadEnter,
+		p.RustlsWriteEnter,
+		p.RustlsWriteLeave,
 		p.SslLeave,
 		p.SslReadEnter,
 		p.SslReadExEnter,

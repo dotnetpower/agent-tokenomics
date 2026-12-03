@@ -40,6 +40,7 @@ _q = queue.Queue(maxsize=2000)
 _started = False
 _warned = False
 _inflight = 0
+_dropped = 0
 _lock = threading.Lock()
 
 
@@ -157,8 +158,13 @@ def _send(payload):
             _inflight += 1
         _q.put_nowait(payload)
     except queue.Full:
+        global _dropped
         with _lock:
             _inflight -= 1
+            _dropped += 1
+            d = _dropped
+        if d == 1 or d % 100 == 0:
+            _warn("capture queue full; dropped %d call(s)" % (d,))
 
 
 def _flush(timeout=3.0):
@@ -178,12 +184,23 @@ def _decode(data, encoding):
     try:
         if "gzip" in enc:
             d = zlib.decompressobj(16 + zlib.MAX_WBITS)
-            return d.decompress(data, _CAP).decode("utf-8", "replace")
+            raw = d.decompress(data, _CAP)
+            if d.unconsumed_tail:
+                _warn("gzip response exceeded capture cap; truncated")
+            return raw.decode("utf-8", "replace")
         if "deflate" in enc:
             try:
-                return zlib.decompressobj().decompress(data, _CAP).decode("utf-8", "replace")
+                d = zlib.decompressobj()
+                raw = d.decompress(data, _CAP)
+                if d.unconsumed_tail:
+                    _warn("deflate response exceeded capture cap; truncated")
+                return raw.decode("utf-8", "replace")
             except zlib.error:
-                return zlib.decompressobj(-zlib.MAX_WBITS).decompress(data, _CAP).decode("utf-8", "replace")
+                d = zlib.decompressobj(-zlib.MAX_WBITS)
+                raw = d.decompress(data, _CAP)
+                if d.unconsumed_tail:
+                    _warn("deflate response exceeded capture cap; truncated")
+                return raw.decode("utf-8", "replace")
         if "br" in enc:
             for mod_name in ("brotli", "brotlicffi"):
                 try:
@@ -270,13 +287,21 @@ def _to_text(body):
         except Exception:
             return None
     if hasattr(body, "read") and hasattr(body, "seek") and hasattr(body, "tell"):
+        if hasattr(body, "seekable") and not body.seekable():
+            return None
+        pos = None
         try:
             pos = body.tell()
             raw = body.read(_CAP)
-            body.seek(pos)
             return _to_text(raw)
         except Exception:
             return None
+        finally:
+            if pos is not None:
+                try:
+                    body.seek(pos)
+                except Exception:
+                    pass
     return None  # non-seekable streams or multipart bodies are not captured
 
 
@@ -343,9 +368,12 @@ def _patch_httpx(httpx):
             self._inner, self._cap = inner, cap
 
         def __iter__(self):
-            for chunk in self._inner:
-                self._cap.add(chunk)
-                yield chunk
+            try:
+                for chunk in self._inner:
+                    self._cap.add(chunk)
+                    yield chunk
+            finally:
+                self._cap.finish()
 
         def close(self):
             try:
@@ -359,9 +387,12 @@ def _patch_httpx(httpx):
             self._inner, self._cap = inner, cap
 
         async def __aiter__(self):
-            async for chunk in self._inner:
-                self._cap.add(chunk)
-                yield chunk
+            try:
+                async for chunk in self._inner:
+                    self._cap.add(chunk)
+                    yield chunk
+            finally:
+                self._cap.finish()
 
         async def aclose(self):
             try:
@@ -427,12 +458,14 @@ def _patch_requests(requests):
                     orig_iter = resp.iter_content
 
                     def iter_content(chunk_size=1, decode_unicode=False):
+                        reached_eof = False
                         try:
                             for chunk in orig_iter(chunk_size, decode_unicode):
                                 cap.add(chunk.encode("utf-8") if isinstance(chunk, str) else chunk)
                                 yield chunk
+                            reached_eof = True
                         finally:
-                            cap.finish()
+                            cap.finish(error=None if reached_eof else "early_close")
 
                     resp.iter_content = iter_content
         except Exception as exc:
@@ -475,19 +508,23 @@ def _patch_urllib3(urllib3):
                 else:
                     orig_stream = resp.stream
                     orig_read = resp.read
+                    in_stream = [False]
 
                     def stream(amt=65536, decode_content=None, **skw):
+                        in_stream[0] = True
                         try:
                             for chunk in orig_stream(amt, decode_content=decode_content, **skw):
                                 if chunk:
                                     cap.add(chunk.encode("utf-8") if isinstance(chunk, str) else chunk)
                                 yield chunk
                         finally:
+                            in_stream[0] = False
                             cap.finish()
 
                     def read(amt=None, decode_content=None, **rkw):
+                        was_in_stream = in_stream[0]
                         data = orig_read(amt, decode_content=decode_content, **rkw)
-                        if data:
+                        if data and not was_in_stream and not in_stream[0]:
                             cap.add(data.encode("utf-8") if isinstance(data, str) else data)
                         if amt is None or not data:
                             cap.finish()
@@ -665,7 +702,13 @@ def _patch_curl_cffi(curl_cffi):
                 ctype = ""
                 if hasattr(resp, "headers") and resp.headers:
                     ctype = resp.headers.get("Content-Type", "") or resp.headers.get("content-type", "")
-                rbody = resp.text if hasattr(resp, "text") else _to_text(getattr(resp, "content", b""))
+                raw_content = getattr(resp, "content", None)
+                if isinstance(raw_content, (bytes, bytearray, memoryview)):
+                    rbody = bytes(raw_content[:_CAP]).decode("utf-8", "replace")
+                else:
+                    rbody = (resp.text if hasattr(resp, "text") else _to_text(raw_content)) or ""
+                    if len(rbody) > _CAP:
+                        rbody = rbody[:_CAP]
                 _send({
                     "path": path,
                     "host": host,

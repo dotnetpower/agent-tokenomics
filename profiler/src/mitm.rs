@@ -47,7 +47,7 @@ pub fn build_command(
     mitmdump: &Path,
     mode: &str,
     port: u16,
-    token: &str,
+    _token: &str,
     extra: &[String],
 ) -> Vec<String> {
     let addon = materialize_boot_dir().join("mitm_addon.py");
@@ -59,8 +59,6 @@ pub fn build_command(
         addon.to_string_lossy().into_owned(),
         "--set".to_string(),
         format!("tokprof_port={port}"),
-        "--set".to_string(),
-        format!("tokprof_token={token}"),
         "--set".to_string(),
         "termlog_verbosity=warn".to_string(),
         "--set".to_string(),
@@ -140,7 +138,11 @@ pub fn run_mitm(
             "tokprof: profiling to {out_path} via mitmproxy ({eff_mode}); press Ctrl+C to stop. Processes must trust the mitmproxy CA: tokprof mitm --trust-help"
         );
     }
-    let mut child = match Command::new(&cmd[0]).args(&cmd[1..]).spawn() {
+    let mut child = match Command::new(&cmd[0])
+        .args(&cmd[1..])
+        .env("TOKPROF_MITM_TOKEN", &token)
+        .spawn()
+    {
         Ok(c) => c,
         Err(e) => {
             eprintln!("tokprof: cannot start mitmdump: {e}");
@@ -156,6 +158,19 @@ pub fn run_mitm(
                 Ok(Some(st)) => break st.code().unwrap_or(0),
                 Ok(None) => {
                     if Instant::now() >= deadline {
+                        #[cfg(unix)]
+                        {
+                            let _ = Command::new("kill")
+                                .args(["-TERM", &child.id().to_string()])
+                                .status();
+                            let term_wait = Instant::now() + Duration::from_secs(2);
+                            while Instant::now() < term_wait {
+                                if matches!(child.try_wait(), Ok(Some(_))) {
+                                    break;
+                                }
+                                thread::sleep(Duration::from_millis(25));
+                            }
+                        }
                         let _ = child.kill();
                         let _ = child.wait();
                         break 0;
@@ -169,7 +184,10 @@ pub fn run_mitm(
         child.wait().ok().and_then(|s| s.code()).unwrap_or(0)
     };
 
-    thread::sleep(Duration::from_millis(150));
+    let drain_deadline = Instant::now() + Duration::from_secs(2);
+    while gw.stats.active.load(Ordering::SeqCst) > 0 && Instant::now() < drain_deadline {
+        thread::sleep(Duration::from_millis(20));
+    }
     srv.stop();
     writer.close();
     if !quiet {

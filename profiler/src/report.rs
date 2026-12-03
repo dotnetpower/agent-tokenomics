@@ -41,6 +41,8 @@ pub const CSV_COLUMNS: &[&str] = &[
     "user_prompt",
     "tools_schema",
     "assistant_response",
+    "cache_write_tokens",
+    "reasoning_tokens",
 ];
 
 pub fn kind_label(kind: &str) -> &str {
@@ -569,9 +571,15 @@ pub fn render_text(
             {
                 continue;
             }
+            let proc_tag = match (&cd.comm, cd.pid) {
+                (Some(cm), Some(p)) => format!(" | {cm}:{p}"),
+                (Some(cm), None) => format!(" | {cm}"),
+                (None, Some(p)) => format!(" | pid:{p}"),
+                (None, None) => String::new(),
+            };
             lines.push(format!(
-                "  Call #{} ({}·T{} | {} | step {})",
-                cd.index, cd.session, cd.turn, cd.model, cd.step
+                "  Call #{} ({}·T{} | {} | step {}{})",
+                cd.index, cd.session, cd.turn, cd.model, cd.step, proc_tag
             ));
             for (val, title) in [
                 (&p.system, format!("System Prompt ({} tok)", fmt_num(cd.system))),
@@ -868,11 +876,17 @@ pub fn render_pretty(
             {
                 continue;
             }
+            let proc_tag = match (&cd.comm, cd.pid) {
+                (Some(cm), Some(p)) => format!(" · {cm}:{p}"),
+                (Some(cm), None) => format!(" · {cm}"),
+                (None, Some(p)) => format!(" · pid:{p}"),
+                (None, None) => String::new(),
+            };
             lines.push(c(
                 "bold",
                 &format!(
-                    "  ▸ Call #{} ({} · Turn {} · {} · step {})",
-                    cd.index, cd.session, cd.turn, cd.model, cd.step
+                    "  ▸ Call #{} ({} · Turn {} · {} · step {}{})",
+                    cd.index, cd.session, cd.turn, cd.model, cd.step, proc_tag
                 ),
             ));
             if !p.system.is_empty() {
@@ -938,6 +952,13 @@ pub fn render_pretty(
 
 fn md_cell(s: &str) -> String {
     s.replace('|', "\\|").replace(['\r', '\n'], " ")
+}
+
+fn md_escape_inline(s: &str) -> String {
+    s.replace('\\', "\\\\")
+        .replace('[', "\\[")
+        .replace(']', "\\]")
+        .replace(['\r', '\n'], " ")
 }
 
 pub fn render_markdown(
@@ -1058,9 +1079,12 @@ pub fn render_markdown(
     if !s.findings.is_empty() {
         md.extend([String::new(), "## Findings".to_string(), String::new()]);
         for f in &s.findings {
+            let safe_url = f.see.replace(['(', ')', ' ', '\r', '\n'], "");
             md.push(format!(
                 "- **{}**: {} ([guide]({}))",
-                f.severity, f.text, f.see
+                md_escape_inline(&f.severity),
+                md_escape_inline(&f.text),
+                safe_url
             ));
         }
     }
@@ -1080,19 +1104,17 @@ pub fn render_json(
             &owned_s
         }
     };
-    serde_json::to_string_pretty(s).unwrap_or_else(|_| "{}".to_string())
+    match serde_json::to_string_pretty(s) {
+        Ok(json) => json,
+        Err(e) => {
+            eprintln!("tokprof: JSON summary serialization failed: {e}");
+            "{}".to_string()
+        }
+    }
 }
 
 fn is_csv_formula_risk(s: &str) -> bool {
-    let bytes = s.as_bytes();
-    if bytes.is_empty() {
-        return false;
-    }
-    match bytes[0] {
-        b'=' | b'@' | b'\t' => true,
-        b'+' | b'-' if bytes.len() > 1 && !bytes[1].is_ascii_digit() => true,
-        _ => false,
-    }
+    crate::hardening::needs_csv_formula_prefix(s)
 }
 
 pub fn csv_quote(val: &str) -> String {
@@ -1206,7 +1228,7 @@ pub fn render_csv(
         write_csv_cached(&sess.models.join(","), &mut cache, &mut out);
         let _ = write!(
             out,
-            ",,,,{},{},{},{},{},{},{},,,{},{},,,,,{},{},,,,,,,",
+            ",,,,{},{},{},{},{},{},{},,,{},{},,,,,{},{},,,,,,,,,",
             sess.turns_count,
             sess.calls_count,
             sess.input_total,
@@ -1247,6 +1269,7 @@ pub fn render_csv(
         write_csv_cached(&t.user_text, &mut cache, &mut out);
         out.push_str(",,");
         write_csv_cached(&t.response_text, &mut cache, &mut out);
+        out.push_str(",,");
     }
     for cd in &s.call_details {
         let p = &cd.prompts;
@@ -1298,6 +1321,7 @@ pub fn render_csv(
         write_csv_cached(&p.tools_schema, &mut cache, &mut out);
         out.push(',');
         write_csv_cached(&p.response, &mut cache, &mut out);
+        let _ = write!(out, ",{},{}", cd.cache_write, cd.reasoning);
     }
     out
 }
@@ -1496,11 +1520,12 @@ pub fn format_prompt_html(raw: &str) -> String {
     blocks_html.join("\n\n")
 }
 
-fn format_turn_card_body_html(raw: &str, max_chars: usize) -> String {
+fn format_turn_card_body_html(raw: &str) -> (String, bool) {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        return String::new();
+        return (String::new(), false);
     }
+    let expandable = fast_char_count(trimmed) > 220 || trimmed.lines().count() > 6;
     let (badges, rest) = split_leading_markers(trimmed);
     let mut out = String::new();
     if !badges.is_empty() {
@@ -1512,13 +1537,15 @@ fn format_turn_card_body_html(raw: &str, max_chars: usize) -> String {
     }
     if rest.starts_with('{') {
         if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(rest) {
+            let kv_expandable = map.len() > 6 || expandable;
             out.push_str(r#"<div class="tc-kv-list">"#);
-            for (k, v) in map.iter().take(5) {
+            for (k, v) in map.iter() {
                 let val_str = match v {
-                    Value::String(s) => preview_line(s, 140),
+                    Value::String(s) => s.clone(),
                     Value::Bool(b) => b.to_string(),
                     Value::Number(n) => n.to_string(),
-                    other => preview_line(&other.to_string(), 100),
+                    Value::Null => "null".to_string(),
+                    other => serde_json::to_string_pretty(other).unwrap_or_else(|_| other.to_string()),
                 };
                 let is_status = k.eq_ignore_ascii_case("status") || k.eq_ignore_ascii_case("ring");
                 if is_status {
@@ -1538,14 +1565,18 @@ fn format_turn_card_body_html(raw: &str, max_chars: usize) -> String {
                 }
             }
             out.push_str("</div>");
-            return out;
+            return (out, kv_expandable);
         }
     }
-    // Check if rest has multiple turns like (User/Context) ... (Assistant) {...}
+    // Multi-turn history blocks like (User/Context) ... (Assistant) ...
     if rest.contains("(Assistant)") {
         let mut parts_html = Vec::new();
         for seg in rest.split("\n\n") {
-            let (s_badges, s_rest) = split_leading_markers(seg);
+            let s_trim = seg.trim();
+            if s_trim.is_empty() {
+                continue;
+            }
+            let (s_badges, s_rest) = split_leading_markers(s_trim);
             let badge_prefix = if s_badges.is_empty() {
                 String::new()
             } else {
@@ -1554,34 +1585,20 @@ fn format_turn_card_body_html(raw: &str, max_chars: usize) -> String {
                     .map(|b| format!(r#"<span class="p-badge">{}</span> "#, html_escape(&b)))
                     .collect::<String>()
             };
-            if s_rest.starts_with('{') {
-                if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(s_rest) {
-                    let summary = map
-                        .get("summary")
-                        .and_then(|v| v.as_str())
-                        .map(|s| preview_line(s, 120))
-                        .unwrap_or_else(|| preview_line(s_rest, 120));
-                    parts_html.push(format!(
-                        r#"<div class="tc-line">{badge_prefix}{}</div>"#,
-                        html_escape(&summary)
-                    ));
-                    continue;
-                }
-            }
             parts_html.push(format!(
-                r#"<div class="tc-line">{badge_prefix}{}</div>"#,
-                html_escape(&preview_line(s_rest, 140))
+                r#"<div class="tc-line">{badge_prefix}<pre class="tc-pre tc-pre-inline">{}</pre></div>"#,
+                format_prompt_html(s_rest)
             ));
         }
-        out.push_str(&parts_html.join(""));
-        return out;
+        let _ = write!(out, r#"<div class="tc-scroll">{}</div>"#, parts_html.join(""));
+        return (out, expandable);
     }
     let _ = write!(
         out,
-        r#"<div class="tc-text">{}</div>"#,
-        html_escape(&preview_line(rest, max_chars))
+        r#"<pre class="tc-pre">{}</pre>"#,
+        format_prompt_html(rest)
     );
-    out
+    (out, expandable)
 }
 
 pub fn render_html(
@@ -1601,7 +1618,7 @@ pub fn render_html(
     };
     let total = s.input_total.max(1) as f64;
     let cache_pct = if s.input_total > 0 {
-        100.0 * (s.cached_total as f64) / total
+        crate::hardening::clamp_pct_0_100(s.cached_total as f64, total)
     } else {
         0.0
     };
@@ -1620,7 +1637,7 @@ pub fn render_html(
         if v == 0 {
             continue;
         }
-        let pct = 100.0 * (v as f64) / total;
+        let pct = crate::hardening::clamp_pct_0_100(v as f64, total);
         let col = kind_color_hex(kind);
         let label = html_escape(kind_label(kind));
         if pct > 0.0 {
@@ -1709,26 +1726,41 @@ pub fn render_html(
         }
         let mut previews = Vec::new();
         if !t.user_text.is_empty() {
+            let (body_html, expandable) = format_turn_card_body_html(&t.user_text);
+            let exp_btn = if expandable {
+                r#"<button type="button" class="dp-inline-btn tc-expand-btn" data-action="toggle-turn-card" aria-expanded="false">Expand</button>"#
+            } else {
+                ""
+            };
             previews.push(format!(
-                r#"<div class="turn-card"><div class="tc-head"><strong class="tc-kicker" style="color:{}">USER PROMPT</strong><span class="tc-tok dp-mono">{} tok ({t_usr_pct:.0}%)</span></div>{}</div>"#,
+                r#"<div class="turn-card"><div class="tc-head"><strong class="tc-kicker" style="color:{}">USER PROMPT</strong><span class="tc-head-right"><span class="tc-tok dp-mono">{} tok ({t_usr_pct:.0}%)</span>{exp_btn}</span></div>{body_html}</div>"#,
                 kind_color_hex("user_prompt"),
                 fmt_num(t.user_prompt),
-                format_turn_card_body_html(&t.user_text, 180)
             ));
         }
         if !t.history_text.is_empty() {
+            let (body_html, expandable) = format_turn_card_body_html(&t.history_text);
+            let exp_btn = if expandable {
+                r#"<button type="button" class="dp-inline-btn tc-expand-btn" data-action="toggle-turn-card" aria-expanded="false">Expand</button>"#
+            } else {
+                ""
+            };
             previews.push(format!(
-                r#"<div class="turn-card"><div class="tc-head"><strong class="tc-kicker" style="color:{}">CONVERSATION HISTORY</strong><span class="tc-tok dp-mono">{} tok ({t_his_pct:.0}%)</span></div>{}</div>"#,
+                r#"<div class="turn-card"><div class="tc-head"><strong class="tc-kicker" style="color:{}">CONVERSATION HISTORY</strong><span class="tc-head-right"><span class="tc-tok dp-mono">{} tok ({t_his_pct:.0}%)</span>{exp_btn}</span></div>{body_html}</div>"#,
                 kind_color_hex("history_user"),
                 fmt_num(t.history),
-                format_turn_card_body_html(&t.history_text, 180)
             ));
         }
         if !t.response_text.is_empty() {
+            let (body_html, expandable) = format_turn_card_body_html(&t.response_text);
+            let exp_btn = if expandable {
+                r#"<button type="button" class="dp-inline-btn tc-expand-btn" data-action="toggle-turn-card" aria-expanded="false">Expand</button>"#
+            } else {
+                ""
+            };
             previews.push(format!(
-                r#"<div class="turn-card"><div class="tc-head"><strong class="tc-kicker" style="color:#296e48">ASSISTANT OUTPUT</strong><span class="tc-tok dp-mono">{} tok</span></div>{}</div>"#,
+                r#"<div class="turn-card"><div class="tc-head"><strong class="tc-kicker" style="color:#296e48">ASSISTANT OUTPUT</strong><span class="tc-head-right"><span class="tc-tok dp-mono">{} tok</span>{exp_btn}</span></div>{body_html}</div>"#,
                 fmt_num(t.output_total),
-                format_turn_card_body_html(&t.response_text, 180)
             ));
         }
         let preview_row = if previews.is_empty() {
@@ -1775,7 +1807,7 @@ pub fn render_html(
     let sys_baseline = s.by_kind.get("system").copied().unwrap_or(0)
         + s.by_kind.get("tool_def").copied().unwrap_or(0);
     canvas_nodes.push(format!(
-        r#"<button type="button" class="dp-edition-node" style="left:36px;top:128px" aria-pressed="true" onclick="showEditionArea('all');document.getElementById('edition-builder').open=true;document.getElementById('edition-builder').scrollIntoView({{behavior:'smooth'}})">
+        r#"<button type="button" class="dp-edition-node" style="left:36px;top:128px" aria-pressed="true" data-action="jump-baseline">
           <span class="dp-edition-node-meta">BASELINE<span>↗</span></span>
           <strong>{}</strong>
           <span class="dp-edition-node-title">System + Tools tokens</span>
@@ -1824,7 +1856,7 @@ pub fn render_html(
                 "dp-status-waiting"
             };
             canvas_nodes.push(format!(
-                r#"<button type="button" class="dp-edition-node" style="left:286px;top:{top_y}px" onclick="showEditionArea('turns');document.getElementById('sec-turns').scrollIntoView({{behavior:'smooth'}})">
+                r#"<button type="button" class="dp-edition-node" style="left:286px;top:{top_y}px" data-action="jump-turns">
                   <span class="dp-edition-node-meta">{} · T{}<span>↗</span></span>
                   <strong>{}</strong>
                   <span class="dp-edition-node-title">Hist {} · User {} tok</span>
@@ -1875,7 +1907,7 @@ pub fn render_html(
             "dp-status-waiting"
         };
         canvas_nodes.push(format!(
-            r#"<button type="button" class="dp-edition-node" style="left:546px;top:{top_y}px" onclick="openCallDossier({})">
+            r#"<button type="button" class="dp-edition-node" style="left:546px;top:{top_y}px" data-action="open-dossier" data-call-idx="{}">
               <span class="dp-edition-node-meta">CALL #{}<span>↗</span></span>
               <strong>{}</strong>
               <span class="dp-edition-node-title">{}</span>
@@ -2023,6 +2055,8 @@ pub fn render_html(
                 + 1200
         })
         .unwrap_or(1200);
+    let nonce_bytes: [u8; 16] = rand::random();
+    let csp_nonce = hex::encode(nonce_bytes);
     let mut doc = String::with_capacity(24_576 + shown_cnt * est_call_bytes);
     let _ = write!(
         doc,
@@ -2031,6 +2065,7 @@ pub fn render_html(
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-{csp_nonce}'; img-src data:; connect-src 'self';">
 <title>{title_esc}</title>
 <style>"##
     );
@@ -2102,32 +2137,32 @@ body {{ margin: 0; background: var(--dp-bg); color: var(--dp-ink); font: 14px/1.
 .dp-notice {{ padding: 8px 28px; display: flex; flex-wrap: wrap; gap: 6px 20px; border-bottom: 1px solid var(--dp-rule); color: var(--dp-muted); font-size: 12.5px; background: #faf8f3; }}
 .dp-studio.dp-dark .dp-notice {{ background: #15242d; }}
 .dp-notice strong {{ color: var(--dp-ink); font-weight: 600; letter-spacing: 0.04em; }}
-.dp-page {{ padding: 20px 28px 48px; max-width: 1520px; margin: auto; }}
-.dp-edition-lead {{ border-bottom: 1px solid var(--dp-rule); padding-bottom: 12px; display: flex; justify-content: space-between; align-items: flex-end; gap: 14px; flex-wrap: wrap; }}
-.dp-heading p, .sub {{ color: var(--dp-muted); margin-top: 4px; font-size: 13.5px; }}
-.dp-kicker, .k-label {{ display: block; font-size: 10.5px; color: var(--dp-muted); margin-bottom: 4px; font-weight: 600; letter-spacing: 0.1em; text-transform: uppercase; font-family: var(--cs-font-mono); }}
-.dp-edition-choice {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(132px, 1fr)); gap: 10px; margin: 14px 0; }}
-.dp-edition-paper, .panel, .card {{ border: 1px solid var(--dp-rule); border-radius: 8px; padding: 12px 14px; background: var(--dp-surface); box-shadow: 0 4px 14px rgb(34 45 52 / 0.04); }}
-.card .k-val {{ display: block; font: 400 24px/1.15 var(--dp-display); color: var(--dp-ink); margin-top: 2px; font-variant-numeric: tabular-nums; }}
-.card .k-sub, .dp-edition-small {{ display: block; font-size: 11.5px; color: var(--dp-muted); margin-top: 4px; }}
-.dp-edition-builder {{ border-bottom: 1px solid var(--dp-rule); margin-top: 6px; }}
-.dp-edition-builder > summary {{ display: flex; align-items: center; gap: 14px; padding: 14px 0; list-style: none; cursor: pointer; font-weight: 600; font-size: 15px; }}
+.dp-page {{ padding: 32px 36px 72px; max-width: 1520px; margin: auto; }}
+.dp-edition-lead {{ border-bottom: 1px solid var(--dp-rule); padding-bottom: 20px; margin-bottom: 26px; display: flex; justify-content: space-between; align-items: flex-end; gap: 18px; flex-wrap: wrap; }}
+.dp-heading p, .sub {{ color: var(--dp-muted); margin-top: 6px; font-size: 13.5px; }}
+.dp-kicker, .k-label {{ display: block; font-size: 10.5px; color: var(--dp-muted); margin-bottom: 5px; font-weight: 600; letter-spacing: 0.1em; text-transform: uppercase; font-family: var(--cs-font-mono); }}
+.dp-edition-choice {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(145px, 1fr)); gap: 14px; margin: 24px 0 36px; }}
+.dp-edition-paper, .panel, .card {{ border: 1px solid var(--dp-rule); border-radius: 8px; padding: 16px 20px; background: var(--dp-surface); box-shadow: 0 4px 14px rgb(34 45 52 / 0.04); }}
+.card .k-val {{ display: block; font: 400 24px/1.15 var(--dp-display); color: var(--dp-ink); margin-top: 4px; font-variant-numeric: tabular-nums; }}
+.card .k-sub, .dp-edition-small {{ display: block; font-size: 11.5px; color: var(--dp-muted); margin-top: 6px; }}
+.dp-edition-builder {{ border-bottom: 1px solid var(--dp-rule); margin: 28px 0 34px; padding-bottom: 12px; scroll-margin-top: 20px; }}
+.dp-edition-builder > summary {{ display: flex; align-items: center; gap: 14px; padding: 16px 0; list-style: none; cursor: pointer; font-weight: 600; font-size: 16px; }}
 .dp-edition-builder > summary::-webkit-details-marker {{ display: none; }}
 .dp-edition-builder > summary::before {{ content: "+"; color: var(--dp-accent); font: 400 22px/1 var(--dp-display); }}
 .dp-edition-builder[open] > summary::before {{ content: "\2212"; }}
-.dp-edition-builder-body {{ padding: 8px 0 24px; }}
-.dp-edition-info-grid {{ display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; margin-top: 14px; }}
-.dp-edition-facts {{ margin: 14px 0 18px; }}
-.dp-edition-facts > div, .dp-dossier > div {{ display: flex; justify-content: space-between; gap: 16px; padding: 8px 0; border-bottom: 1px solid var(--dp-rule); font-size: 13px; }}
+.dp-edition-builder-body {{ padding: 14px 0 32px; }}
+.dp-edition-info-grid {{ display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px; margin-top: 20px; }}
+.dp-edition-facts {{ margin: 16px 0 22px; }}
+.dp-edition-facts > div, .dp-dossier > div {{ display: flex; justify-content: space-between; gap: 16px; padding: 10px 0; border-bottom: 1px solid var(--dp-rule); font-size: 13px; }}
 .dp-edition-facts dt, .dp-dossier dt {{ color: var(--dp-muted); }}
 .dp-edition-facts dd, .dp-dossier dd {{ margin: 0; text-align: right; font-variant-numeric: tabular-nums; font-weight: 500; }}
-.dp-edition-nav {{ display: flex; flex-wrap: wrap; gap: 6px; border-bottom: 1px solid var(--dp-rule); margin-top: 18px; }}
-.dp-studio .dp-edition-nav button {{ border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: transparent; padding: 9px 13px; color: var(--dp-muted); font-size: 13px; font-weight: 500; white-space: nowrap; }}
+.dp-edition-nav {{ display: flex; flex-wrap: wrap; gap: 8px; border-bottom: 1px solid var(--dp-rule); margin-top: 34px; }}
+.dp-studio .dp-edition-nav button {{ border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: transparent; padding: 10px 14px; color: var(--dp-muted); font-size: 13.5px; font-weight: 500; white-space: nowrap; }}
 .dp-studio .dp-edition-nav button[aria-pressed="true"] {{ border-color: var(--dp-accent); color: var(--dp-ink); font-weight: 600; background: transparent; }}
-.dp-edition-layout {{ margin-top: 22px; }}
+.dp-edition-layout {{ margin-top: 32px; margin-bottom: 12px; }}
 .dp-edition-canvas {{ background: #fcfbf7; border: 1px solid var(--dp-rule); border-radius: 8px; overflow: hidden; box-shadow: 0 16px 48px rgb(34 45 52 / 0.06); }}
 .dp-studio.dp-dark .dp-edition-canvas {{ background: #16242d; }}
-.dp-edition-canvas-head {{ display: flex; justify-content: space-between; align-items: flex-end; gap: 16px; padding: 16px 22px; flex-wrap: wrap; }}
+.dp-edition-canvas-head {{ display: flex; justify-content: space-between; align-items: flex-end; gap: 16px; padding: 20px 24px; flex-wrap: wrap; }}
 .dp-edition-caption {{ color: var(--dp-muted); font-size: 12.5px; font-family: var(--cs-font-mono); }}
 .dp-edition-scroll {{ max-width: 100%; overflow-x: auto; background: radial-gradient(circle at center, #dedbd2 0.75px, transparent 0.95px) 0 0 / 19px 19px, #f3f1ea; border-top: 1px solid #d6d3c9; }}
 .dp-studio.dp-dark .dp-edition-scroll {{ background: radial-gradient(circle at center, #334650 0.75px, transparent 0.95px) 0 0 / 19px 19px, #132028; border-top-color: var(--dp-rule); }}
@@ -2138,77 +2173,84 @@ body {{ margin: 0; background: var(--dp-bg); color: var(--dp-ink); font: 14px/1.
 .dp-edition-lines g {{ fill: none; stroke: #95a5a8; stroke-width: 1.7; stroke-linejoin: round; }}
 .dp-edition-lines g.is-current {{ stroke: #245e63; stroke-width: 2.4; }}
 .dp-edition-lines circle {{ fill: #f3f1ea; }}
-.dp-studio button.dp-edition-node {{ position: absolute; display: flex; flex-direction: column; width: 184px; height: 124px; padding: 10px 13px; gap: 3px; text-align: left; background: #fffefa; border: 1px solid #c5c8c0; border-radius: 7px; color: #202d35; box-shadow: 0 5px 16px rgb(27 43 50 / 0.09); }}
+.dp-studio button.dp-edition-node {{ position: absolute; display: flex; flex-direction: column; width: 184px; min-height: 126px; height: auto; padding: 10px 13px; gap: 4px; text-align: left; background: #fffefa; border: 1px solid #c5c8c0; border-radius: 7px; color: #202d35; box-shadow: 0 5px 16px rgb(27 43 50 / 0.09); }}
 .dp-studio.dp-dark button.dp-edition-node {{ background: #1b2b35; color: #f4f2eb; border-color: #43535c; }}
 .dp-studio button.dp-edition-node:hover, .dp-studio button.dp-edition-node[aria-pressed="true"] {{ border-color: #245e63; box-shadow: 0 9px 22px rgb(27 70 73 / 0.18); }}
 .dp-edition-node-meta {{ display: flex; justify-content: space-between; width: 100%; color: #496069; font: 600 10px/1.3 var(--cs-font-mono); letter-spacing: 0.07em; }}
 .dp-edition-node strong {{ font: 400 26px/1.1 var(--dp-display); }}
-.dp-edition-node-title {{ font-size: 11px; color: #52616a; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }}
+.dp-edition-node-title {{ font-size: 11px; color: #52616a; line-height: 1.3; white-space: normal; overflow-wrap: anywhere; max-width: 100%; }}
 .dp-edition-node .dp-status {{ margin-top: auto; padding: 1px 6px; font-size: 10px; }}
 .dp-status {{ display: inline-block; padding: 1px 7px; border: 1px solid var(--dp-rule); border-radius: 4px; font-size: 11px; font-weight: 600; width: fit-content; white-space: nowrap; background: transparent; }}
 .dp-status-ready {{ color: #294c36; border-color: #a8c4ae; }}
 .dp-status-waiting {{ color: #62471e; border-color: #cfb78c; }}
 .dp-status-held {{ color: #793c3c; border-color: #d4a6a3; }}
 .dp-status-unknown {{ color: #424d57; border-color: #b8c0c7; }}
-.dp-edition-workspace {{ border-top: 1px solid var(--dp-rule); padding-top: 22px; margin-top: 28px; }}
-.dp-edition-section-title {{ display: flex; justify-content: space-between; gap: 18px; align-items: baseline; margin: 28px 0 14px; flex-wrap: wrap; }}
-.dp-edition-section-title:first-child {{ margin-top: 4px; }}
+.dp-edition-workspace {{ border-top: 1px solid var(--dp-rule); padding-top: 40px; margin-top: 44px; }}
+.dp-edition-workspace > [data-area-sec] {{ margin-top: 56px; padding-top: 38px; border-top: 1px solid var(--dp-rule); scroll-margin-top: 20px; }}
+.dp-edition-workspace > [data-area-sec]:first-of-type, .dp-edition-workspace.single-area > [data-area-sec] {{ margin-top: 0; padding-top: 0; border-top: 0; }}
+.dp-edition-section-title {{ display: flex; justify-content: space-between; gap: 18px; align-items: baseline; margin: 0 0 20px; flex-wrap: wrap; }}
 .dp-edition-section-title a {{ font-size: 12.5px; text-decoration: none; font-family: var(--cs-font-mono); }}
-.stack-bar {{ display: flex; height: 22px; border-radius: 6px; overflow: hidden; background: #e7e4dc; border: 1px solid var(--dp-rule); margin-bottom: 14px; }}
+.stack-bar {{ display: flex; height: 24px; border-radius: 6px; overflow: hidden; background: #e7e4dc; border: 1px solid var(--dp-rule); margin-bottom: 18px; }}
 .stack-bar .seg {{ height: 100%; transition: opacity 0.15s; }}
 .stack-bar .seg:hover {{ opacity: 0.82; }}
 .dp-table-wrap {{ overflow-x: auto; border: 1px solid var(--dp-rule); border-radius: 8px; background: var(--dp-surface); box-shadow: 0 4px 16px rgb(34 45 52 / 0.03); padding: 0; }}
 .dp-table, table {{ width: 100%; border-collapse: collapse; text-align: left; font-size: 13px; }}
 .dp-table th, table th {{ font-size: 11.5px; color: var(--dp-muted); font-weight: 600; background: var(--dp-bg); text-transform: uppercase; letter-spacing: 0.05em; font-family: var(--cs-font-mono); white-space: nowrap; }}
-.dp-table td, .dp-table th, table td, table th {{ padding: 8px 9px; border-bottom: 1px solid var(--dp-rule); vertical-align: middle; }}
+.dp-table td, .dp-table th, table td, table th {{ padding: 11px 12px; border-bottom: 1px solid var(--dp-rule); vertical-align: middle; }}
 .dp-table tr:last-child td, table tr:last-child td {{ border-bottom: 0; }}
 .dp-table tr.call-row:hover td {{ background: #faf8f2; }}
 .dp-studio.dp-dark .dp-table tr.call-row:hover td {{ background: #213440; }}
 td.num, th.num {{ text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }}
 .call-row td:nth-child(2) {{ white-space: nowrap; }}
-.call-row .step-sub {{ display: block; font-size: 11px; color: var(--dp-muted); font-family: var(--cs-font); margin-top: 1px; max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }}
+.call-row .step-sub {{ display: block; font-size: 11px; color: var(--dp-muted); font-family: var(--cs-font); margin-top: 2px; max-width: 280px; white-space: normal; word-break: break-word; line-height: 1.35; }}
 .dot {{ display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 8px; vertical-align: middle; }}
 .mini-track {{ width: 140px; height: 8px; background: #e7e4dc; border-radius: 4px; overflow: hidden; }}
 .mini-fill {{ height: 100%; border-radius: 4px; }}
-.call-actions {{ display: flex; align-items: center; gap: 6px; white-space: nowrap; }}
+.call-actions {{ display: flex; align-items: center; gap: 8px; white-space: nowrap; }}
 .call-bar {{ display: flex; height: 9px; width: 68px; flex-shrink: 0; background: #e7e4dc; border-radius: 4px; overflow: hidden; border: 1px solid #dcd9d0; }}
 .call-bar span {{ display: block; height: 100%; }}
 .dp-studio button.dp-inline-btn {{
-  min-height: 25px; padding: 2px 7px; font-size: 11px; font-weight: 600;
+  min-height: 26px; padding: 3px 9px; font-size: 11px; font-weight: 600;
   border: 1px solid var(--dp-rule); border-radius: 5px; background: var(--dp-bg); color: var(--dp-accent);
 }}
 .dp-studio button.dp-inline-btn:hover {{ background: var(--dp-tint); border-color: var(--dp-accent); }}
-.turn-main-row td {{ background: var(--dp-surface); font-size: 13.5px; padding-block: 10px; }}
-.turn-pill {{ display: inline-block; padding: 2px 9px; border-radius: 5px; background: transparent; color: var(--dp-accent); font: 700 12.5px/1.3 var(--cs-font-mono); border: 1px solid var(--dp-rule); white-space: nowrap; }}
+.turn-main-row td {{ background: var(--dp-surface); font-size: 13.5px; padding-block: 14px; }}
+.turn-pill {{ display: inline-block; padding: 3px 10px; border-radius: 5px; background: transparent; color: var(--dp-accent); font: 700 12.5px/1.3 var(--cs-font-mono); border: 1px solid var(--dp-rule); white-space: nowrap; }}
 .dp-studio.dp-dark .turn-pill {{ border-color: var(--dp-rule); }}
 .cell-pct {{ display: inline-block; font-size: 11px; color: var(--dp-muted); font-weight: 500; margin-left: 2px; }}
 .tot-num {{ font-size: 14px; color: var(--dp-ink); }}
 .turn-bar {{ display: flex; height: 11px; width: 84px; background: #e7e4dc; border-radius: 4px; overflow: hidden; border: 1px solid #d5d2c8; }}
 .turn-bar span {{ display: block; height: 100%; }}
-.turn-preview-row td {{ background: #f7f5ef; padding: 10px 14px 14px; border-bottom: 1px solid var(--dp-rule); }}
+.turn-preview-row td {{ background: #f7f5ef; padding: 16px 20px 26px; border-bottom: 1px solid var(--dp-rule); }}
 .dp-studio.dp-dark .turn-preview-row td {{ background: #15242d; }}
-.turn-preview {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 10px; }}
-.turn-card {{ background: var(--dp-surface); border: 1px solid var(--dp-rule); border-radius: 6px; padding: 10px 12px; }}
-.tc-head {{ display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 6px; padding-bottom: 5px; border-bottom: 1px solid #edeae2; }}
+.turn-preview {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 18px; align-items: start; }}
+.turn-card {{ background: var(--dp-surface); border: 1px solid var(--dp-rule); border-radius: 8px; padding: 14px 18px; min-width: 0; }}
+.tc-head {{ display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 10px; padding-bottom: 8px; border-bottom: 1px solid #edeae2; flex-wrap: wrap; }}
+.tc-head-right {{ display: inline-flex; align-items: center; gap: 8px; }}
 .dp-studio.dp-dark .tc-head {{ border-bottom-color: var(--dp-rule); }}
 .tc-kicker {{ font: 700 11.5px/1.2 var(--cs-font-mono); letter-spacing: 0.06em; }}
 .tc-tok {{ font-size: 11.5px; color: var(--dp-muted); font-weight: 500; }}
-.tc-badges, .p-badges {{ display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 6px; }}
+.tc-badges, .p-badges {{ display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }}
 .p-badge {{ display: inline-block; padding: 1px 7px; border-radius: 4px; background: transparent; color: var(--dp-accent); font: 600 11px/1.4 var(--cs-font-mono); border: 1px solid var(--dp-rule); }}
 .dp-studio.dp-dark .p-badge {{ border-color: var(--dp-rule); }}
-.tc-text, .tc-line {{ font-size: 13px; color: var(--dp-ink); line-height: 1.55; margin-top: 3px; }}
-.tc-kv-list {{ display: grid; gap: 5px; margin-top: 4px; }}
-.tc-kv {{ display: flex; align-items: baseline; gap: 8px; font-size: 12.5px; line-height: 1.45; }}
-.tc-k {{ font: 600 11.5px/1.3 var(--cs-font-mono); color: var(--dp-accent); min-width: 72px; flex-shrink: 0; }}
-.tc-v {{ color: var(--dp-ink); }}
-.call-detail-row td.call-detail-cell {{ background: #f7f5ef; padding: 12px 14px 14px; border-bottom: 1px solid var(--dp-rule); }}
+.tc-text, .tc-line {{ font-size: 13px; color: var(--dp-ink); line-height: 1.6; margin-top: 6px; }}
+.tc-line + .tc-line {{ margin-top: 10px; padding-top: 10px; border-top: 1px dashed var(--dp-rule); }}
+.tc-pre {{ margin: 0; white-space: pre-wrap; word-break: break-word; overflow-wrap: anywhere; max-height: 280px; overflow-y: auto; font-size: 13px; line-height: 1.65; font-family: var(--cs-font); color: var(--dp-ink); padding-right: 4px; }}
+.tc-pre-inline {{ max-height: none; overflow: visible; margin-top: 4px; }}
+.tc-scroll {{ max-height: 280px; overflow-y: auto; padding-right: 4px; }}
+.tc-kv-list {{ display: grid; gap: 7px; margin-top: 4px; max-height: 280px; overflow-y: auto; padding-right: 4px; }}
+.tc-kv {{ display: flex; align-items: baseline; gap: 10px; font-size: 12.5px; line-height: 1.5; }}
+.tc-k {{ font: 600 11.5px/1.3 var(--cs-font-mono); color: var(--dp-accent); min-width: 110px; flex-shrink: 0; }}
+.tc-v {{ color: var(--dp-ink); white-space: pre-wrap; word-break: break-word; overflow-wrap: anywhere; min-width: 0; }}
+.turn-card.is-expanded .tc-pre, .turn-card.is-expanded .tc-kv-list, .turn-card.is-expanded .tc-scroll {{ max-height: none; overflow-y: visible; }}
+.call-detail-row td.call-detail-cell {{ background: #f7f5ef; padding: 16px 20px 22px; border-bottom: 1px solid var(--dp-rule); }}
 .dp-studio.dp-dark .call-detail-row td.call-detail-cell {{ background: #15242d; }}
-.p-box {{ display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; width: 100%; align-items: start; }}
+.p-box {{ display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; width: 100%; align-items: start; }}
 @media (max-width: 820px) {{ .p-box {{ grid-template-columns: 1fr; }} }}
-.p-sec {{ border: 1px solid var(--dp-rule); border-radius: 6px; padding: 10px 12px; background: var(--dp-surface); min-width: 0; }}
-.p-head {{ font-size: 12px; margin-bottom: 6px; display: flex; justify-content: space-between; align-items: center; gap: 6px; border-bottom: 1px solid #eceae2; padding-bottom: 5px; }}
+.p-sec {{ border: 1px solid var(--dp-rule); border-radius: 8px; padding: 14px 16px; background: var(--dp-surface); min-width: 0; }}
+.p-head {{ font-size: 12.5px; margin-bottom: 10px; display: flex; justify-content: space-between; align-items: center; gap: 8px; border-bottom: 1px solid #eceae2; padding-bottom: 8px; }}
 .dp-studio.dp-dark .p-head {{ border-bottom-color: var(--dp-rule); }}
-.p-pre {{ margin: 0; white-space: pre-wrap; word-break: break-word; max-height: 260px; overflow-y: auto; font-size: 12px; line-height: 1.55; font-family: var(--cs-font-mono); color: var(--dp-ink); }}
+.p-pre {{ margin: 0; white-space: pre-wrap; word-break: break-word; max-height: 300px; overflow-y: auto; font-size: 12px; line-height: 1.6; font-family: var(--cs-font-mono); color: var(--dp-ink); }}
 .j-key {{ color: #1c5a60; font-weight: 600; }}
 .j-str {{ color: #25633f; }}
 .j-num {{ color: #9c5614; font-weight: 600; }}
@@ -2218,11 +2260,11 @@ td.num, th.num {{ text-align: right; font-variant-numeric: tabular-nums; white-s
 .dp-studio.dp-dark .j-str {{ color: #a5dfb8; }}
 .dp-studio.dp-dark .j-num {{ color: #f2be7e; }}
 .dp-studio.dp-dark .j-kw {{ color: #d3b2f0; }}
-.finding {{ display: flex; align-items: flex-start; gap: 12px; padding: 12px 14px; border-radius: 7px; border: 1px solid var(--dp-rule); margin-bottom: 10px; background: var(--dp-bg); }}
-.finding-body {{ font-size: 13px; }}
-.finding-body a {{ color: var(--dp-accent); font-size: 12px; font-weight: 600; display: inline-block; margin-top: 4px; }}
-.dp-toolbar {{ display: flex; gap: 14px; align-items: flex-end; flex-wrap: wrap; margin-bottom: 14px; }}
-.dp-toolbar label {{ display: grid; gap: 4px; font-size: 12.5px; color: var(--dp-muted); font-weight: 500; }}
+.finding {{ display: flex; align-items: flex-start; gap: 12px; padding: 14px 16px; border-radius: 7px; border: 1px solid var(--dp-rule); margin-bottom: 12px; background: var(--dp-bg); }}
+.finding-body {{ font-size: 13px; line-height: 1.55; }}
+.finding-body a {{ color: var(--dp-accent); font-size: 12px; font-weight: 600; display: inline-block; margin-top: 6px; }}
+.dp-toolbar {{ display: flex; gap: 16px; align-items: flex-end; flex-wrap: wrap; margin-bottom: 18px; }}
+.dp-toolbar label {{ display: grid; gap: 5px; font-size: 12.5px; color: var(--dp-muted); font-weight: 500; }}
 .dp-toolbar input {{ width: 280px; }}
 .dp-toolbar output {{ color: var(--dp-muted); font-size: 12.5px; padding: 8px 0; font-family: var(--cs-font-mono); }}
 .dp-studio button.dp-edition-version {{
@@ -2236,22 +2278,22 @@ td.num, th.num {{ text-align: right; font-variant-numeric: tabular-nums; white-s
 }}
 .dp-edition-backdrop.is-open {{ display: block; }}
 .dp-studio .dp-edition-drawer {{
-  position: fixed; top: 0; right: 0; bottom: 0; margin: 0; padding: 0; width: min(580px, 100vw); max-width: 100vw;
+  position: fixed; top: 0; right: 0; bottom: 0; margin: 0; padding: 0; width: min(640px, 100vw); max-width: 100vw;
   height: 100vh; border: 0; border-left: 1px solid var(--dp-rule);
   background: var(--dp-surface); color: var(--dp-ink); overflow-y: auto;
   box-shadow: -16px 0 48px rgb(20 37 44 / 0.18);
 }}
 .dp-edition-drawer-head {{
   position: sticky; top: 0; z-index: 2; background: var(--dp-surface);
-  border-bottom: 1px solid var(--dp-rule); padding: 14px 24px;
+  border-bottom: 1px solid var(--dp-rule); padding: 16px 24px;
   display: flex; align-items: center; justify-content: space-between; gap: 16px;
 }}
 .dp-edition-drawer-head span {{ font-weight: 600; font-size: 14px; }}
 .dp-edition-dossier {{ padding: 24px; }}
-.dp-edition-dossier h2 {{ font: 400 26px/1.3 var(--dp-display); margin: 8px 0 12px; }}
-.dp-provenance {{ border-top: 1px solid var(--dp-rule); margin-top: 28px; padding-top: 8px; color: var(--dp-muted); font-size: 13px; }}
+.dp-edition-dossier h2 {{ font: 400 26px/1.3 var(--dp-display); margin: 8px 0 14px; }}
+.dp-provenance {{ border-top: 1px solid var(--dp-rule); margin-top: 52px; padding-top: 16px; color: var(--dp-muted); font-size: 13px; }}
 .dp-provenance summary {{ cursor: pointer; font-weight: 600; padding: 8px 0; }}
-.dp-footer {{ display: flex; justify-content: space-between; flex-wrap: wrap; gap: 12px; margin: 0 40px; padding: 22px 0 36px; border-top: 1px solid var(--dp-rule); color: var(--dp-muted); font-size: 12.5px; }}
+.dp-footer {{ display: flex; justify-content: space-between; flex-wrap: wrap; gap: 12px; margin: 0 36px; padding: 26px 0 44px; border-top: 1px solid var(--dp-rule); color: var(--dp-muted); font-size: 12.5px; }}
 @media (max-width: 980px) {{
   .dp-masthead, .dp-notice, .dp-page {{ padding-inline: 20px; }}
   .dp-footer {{ margin-inline: 20px; }}
@@ -2273,7 +2315,7 @@ td.num, th.num {{ text-align: right; font-variant-numeric: tabular-nums; white-s
       <a href="#sec-calls"><span>04</span> Call Inspector</a>
       <a href="#sec-topology"><span>05</span> Topology &amp; Findings</a>
     </nav>
-    <button type="button" onclick="document.getElementById('tokprof-studio').classList.toggle('dp-dark')" title="Toggle Edition Light / Dark paper theme">Paper / Night</button>
+    <button type="button" data-action="toggle-theme" title="Toggle Edition Light / Dark paper theme">Paper / Night</button>
   </header>
 
   <div class="dp-notice">
@@ -2334,11 +2376,11 @@ td.num, th.num {{ text-align: right; font-variant-numeric: tabular-nums; white-s
       </details>
 
       <nav class="dp-edition-nav" id="edition-navigation" aria-label="Edition workspace views">
-        <button type="button" data-area-btn="all" aria-pressed="true" onclick="showEditionArea('all')">All Dossiers</button>
-        <button type="button" data-area-btn="sessions" aria-pressed="false" onclick="showEditionArea('sessions')">2. Per-Session Summary ({sess_cnt})</button>
-        <button type="button" data-area-btn="turns" aria-pressed="false" onclick="showEditionArea('turns')">3. Per-Turn Breakdown ({turns_cnt})</button>
-        <button type="button" data-area-btn="calls" aria-pressed="false" onclick="showEditionArea('calls')">4. Call Inspector ({shown_calls})</button>
-        <button type="button" data-area-btn="topology" aria-pressed="false" onclick="showEditionArea('topology')">5. Steps &amp; Endpoints</button>
+        <button type="button" data-area-btn="all" aria-pressed="true">All Dossiers</button>
+        <button type="button" data-area-btn="sessions" aria-pressed="false">2. Per-Session Summary ({sess_cnt})</button>
+        <button type="button" data-area-btn="turns" aria-pressed="false">3. Per-Turn Breakdown ({turns_cnt})</button>
+        <button type="button" data-area-btn="calls" aria-pressed="false">4. Call Inspector ({shown_calls})</button>
+        <button type="button" data-area-btn="topology" aria-pressed="false">5. Steps &amp; Endpoints</button>
       </nav>
 
       <div class="dp-edition-layout">
@@ -2360,11 +2402,11 @@ td.num, th.num {{ text-align: right; font-variant-numeric: tabular-nums; white-s
         </section>
       </div>
 
-      <div id="call-dossier-backdrop" class="dp-edition-backdrop" onclick="if(event.target===this)closeCallDossier()">
+      <div id="call-dossier-backdrop" class="dp-edition-backdrop">
         <aside id="call-dossier-drawer" class="dp-edition-drawer" role="dialog" aria-modal="true" aria-labelledby="edition-drawer-title">
           <header class="dp-edition-drawer-head">
             <span id="edition-drawer-title">Call Dossier &middot; Prompt Inspector</span>
-            <button class="dp-edition-drawer-close" type="button" onclick="closeCallDossier()">Close</button>
+            <button class="dp-edition-drawer-close" type="button" data-action="close-dossier">Close</button>
           </header>
           <section class="dp-edition-dossier" id="call-dossier-body"></section>
         </aside>
@@ -2415,8 +2457,8 @@ td.num, th.num {{ text-align: right; font-variant-numeric: tabular-nums; white-s
             <a href="#edition-navigation">&uarr; Navigation</a>
           </header>
           <div class="dp-toolbar">
-            <label>Filter Calls<input type="search" id="call-search" oninput="filterCalls()" placeholder="Model, turn, or prompt text..." /></label>
-            <label>Session<select id="call-session-filter" onchange="filterCalls()"><option value="all">All sessions</option>{sess_opts_html}</select></label>
+            <label>Filter Calls<input type="search" id="call-search" placeholder="Model, turn, or prompt text..." /></label>
+            <label>Session<select id="call-session-filter"><option value="all">All sessions</option>{sess_opts_html}</select></label>
             <output id="call-filter-count" aria-live="polite">{shown_calls} call(s) shown &middot; click #call to open Dossier Drawer</output>
           </div>
           <div class="dp-table-wrap panel">
@@ -2445,7 +2487,7 @@ td.num, th.num {{ text-align: right; font-variant-numeric: tabular-nums; white-s
                 .unwrap_or_else(|| "-".to_string());
             let _ = write!(
                 doc,
-                r##"<tr class="call-row" data-call-idx="{idx}" data-session="{sess_esc}" data-turn="{sess_esc}·T{turn}" data-model="{model_esc}" data-input="{in_t}" data-cached="{ca_t}" data-output="{out_t}" data-system="{sys_t}" data-history="{his_t}" data-user="{usr_t}" data-tools="{tls_t}" data-latency="{lat}"><td class="num"><button type="button" class="dp-edition-version" onclick="openCallDossier({idx})" title="Open Call #{idx} in Edition Dossier Drawer">#{idx}</button></td><td><code>{sess_esc}·T{turn}</code></td><td><code>{model_esc}</code>"##,
+                r##"<tr class="call-row" data-call-idx="{idx}" data-session="{sess_esc}" data-turn="{sess_esc}·T{turn}" data-model="{model_esc}" data-input="{in_t}" data-cached="{ca_t}" data-output="{out_t}" data-system="{sys_t}" data-history="{his_t}" data-user="{usr_t}" data-tools="{tls_t}" data-latency="{lat}"><td class="num"><button type="button" class="dp-edition-version" data-action="open-dossier" data-call-idx="{idx}" title="Open Call #{idx} in Edition Dossier Drawer">#{idx}</button></td><td><code>{sess_esc}·T{turn}</code></td><td><code>{model_esc}</code>"##,
                 idx = cd.index,
                 turn = cd.turn,
                 in_t = fmt_num(cd.input_total),
@@ -2511,7 +2553,7 @@ td.num, th.num {{ text-align: right; font-variant-numeric: tabular-nums; white-s
                 };
                 let _ = write!(
                     doc,
-                    r##"<button type="button" class="dp-inline-btn" id="call-toggle-btn-{idx}" onclick="toggleCallDetail({idx})">{btn_label}</button><button type="button" class="dp-inline-btn" onclick="openCallDossier({idx})" title="Open in right-side Dossier Drawer">Drawer &nearr;</button></div></td></tr>"##,
+                    r##"<button type="button" class="dp-inline-btn" id="call-toggle-btn-{idx}" data-action="toggle-call-detail" data-call-idx="{idx}">{btn_label}</button><button type="button" class="dp-inline-btn" data-action="open-dossier" data-call-idx="{idx}" title="Open in right-side Dossier Drawer">Drawer &nearr;</button></div></td></tr>"##,
                     idx = cd.index
                 );
                 let disp = if cd.index == 1 { "" } else { r#" style="display:none""# };
@@ -2617,7 +2659,7 @@ td.num, th.num {{ text-align: right; font-variant-numeric: tabular-nums; white-s
     <span>Zero-code LLM Token Profiler &middot; Local self-contained HTML artifact</span>
   </footer>
 </div>
-<script>
+<script nonce="{csp_nonce}">
 function showEditionArea(area) {{
   document.querySelectorAll('[data-area-btn]').forEach(function(btn) {{
     btn.setAttribute('aria-pressed', btn.getAttribute('data-area-btn') === area ? 'true' : 'false');
@@ -2631,6 +2673,8 @@ function showEditionArea(area) {{
   document.querySelectorAll('[data-area-sec]').forEach(function(sec) {{
     sec.style.display = (area === 'all' || sec.getAttribute('data-area-sec') === area) ? '' : 'none';
   }});
+  var ws = document.getElementById('edition-workspace');
+  if (ws) ws.classList.toggle('single-area', area !== 'all');
 }}
 function toggleCallDetail(idx) {{
   var drow = document.getElementById('call-detail-row-' + idx);
@@ -2638,7 +2682,7 @@ function toggleCallDetail(idx) {{
   if (!drow) return;
   var hidden = drow.style.display === 'none';
   drow.style.display = hidden ? '' : 'none';
-  if (btn) btn.innerHTML = hidden ? '&#9662; Prompts' : '&#9656; Prompts';
+  if (btn) btn.textContent = hidden ? '\u25BE Prompts' : '\u25B8 Prompts';
 }}
 function filterCalls() {{
   var q = (document.getElementById('call-search').value || '').toLowerCase().trim();
@@ -2668,7 +2712,6 @@ function openCallDossier(idx) {{
   var body = document.getElementById('call-dossier-body');
   if (!row || !backdrop || !body) return;
   var promptsEl = document.getElementById('call-prompts-' + idx);
-  var promptsHtml = promptsEl ? promptsEl.innerHTML : '<p class="sub">No prompt text stored in this JSONL record (captured before prompt-text storage was enabled or with --no-content).</p>';
   var turnTxt = escHtml(row.getAttribute('data-turn'));
   var modelTxt = escHtml(row.getAttribute('data-model'));
   var inTxt = escHtml(row.getAttribute('data-input'));
@@ -2688,14 +2731,63 @@ function openCallDossier(idx) {{
       '<div><dt>Total Input / Cached / Output</dt><dd class="dp-mono">' + inTxt + ' / ' + caTxt + ' / ' + outTxt + ' tok</dd></div>' +
       '<div><dt>System / History / User / Tools</dt><dd class="dp-mono">' + sysTxt + ' / ' + hisTxt + ' / ' + usrTxt + ' / ' + tlsTxt + ' tok</dd></div>' +
       '<div><dt>Latency</dt><dd class="dp-mono">' + latTxt + '</dd></div>' +
-    '</dl>' +
-    '<div class="p-box" style="grid-template-columns:1fr">' + promptsHtml + '</div>';
+    '</dl>';
+  var pBox = document.createElement('div');
+  pBox.className = 'p-box';
+  pBox.style.gridTemplateColumns = '1fr';
+  if (promptsEl) {{
+    Array.from(promptsEl.childNodes).forEach(function(ch) {{ pBox.appendChild(ch.cloneNode(true)); }});
+  }} else {{
+    var pMsg = document.createElement('p');
+    pMsg.className = 'sub';
+    pMsg.textContent = 'No prompt text stored in this JSONL record (captured before prompt-text storage was enabled or with --no-content).';
+    pBox.appendChild(pMsg);
+  }}
+  body.appendChild(pBox);
   backdrop.classList.add('is-open');
 }}
 function closeCallDossier() {{
   var backdrop = document.getElementById('call-dossier-backdrop');
   if (backdrop) backdrop.classList.remove('is-open');
 }}
+document.addEventListener('click', function(e) {{
+  var bd = document.getElementById('call-dossier-backdrop');
+  if (bd && e.target === bd) {{ closeCallDossier(); return; }}
+  var areaBtn = e.target.closest ? e.target.closest('[data-area-btn]') : null;
+  if (areaBtn) {{ showEditionArea(areaBtn.getAttribute('data-area-btn')); return; }}
+  var actEl = e.target.closest ? e.target.closest('[data-action]') : null;
+  if (!actEl) return;
+  var act = actEl.getAttribute('data-action');
+  if (act === 'toggle-theme') {{
+    var st = document.getElementById('tokprof-studio');
+    if (st) st.classList.toggle('dp-dark');
+  }} else if (act === 'toggle-turn-card') {{
+    var card = actEl.closest('.turn-card');
+    if (card) {{
+      var expanded = card.classList.toggle('is-expanded');
+      actEl.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+      actEl.textContent = expanded ? 'Collapse' : 'Expand';
+    }}
+  }} else if (act === 'toggle-call-detail') {{
+    toggleCallDetail(Number(actEl.getAttribute('data-call-idx')));
+  }} else if (act === 'open-dossier') {{
+    openCallDossier(Number(actEl.getAttribute('data-call-idx')));
+  }} else if (act === 'close-dossier') {{
+    closeCallDossier();
+  }} else if (act === 'jump-baseline') {{
+    showEditionArea('all');
+    var b = document.getElementById('edition-builder');
+    if (b) {{ b.open = true; b.scrollIntoView({{behavior: 'smooth'}}); }}
+  }} else if (act === 'jump-turns') {{
+    showEditionArea('turns');
+    var t = document.getElementById('sec-turns');
+    if (t) t.scrollIntoView({{behavior: 'smooth'}});
+  }}
+}});
+var searchEl = document.getElementById('call-search');
+if (searchEl) searchEl.addEventListener('input', filterCalls);
+var sessEl = document.getElementById('call-session-filter');
+if (sessEl) sessEl.addEventListener('change', filterCalls);
 document.addEventListener('keydown', function(e) {{ if (e.key === 'Escape') closeCallDossier(); }});
 (function() {{
   if (location.protocol !== 'http:' && location.protocol !== 'https:') return;

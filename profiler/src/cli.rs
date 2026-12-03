@@ -473,7 +473,10 @@ fn write_html_dashboard(
         "tokprof — LLM Token Profile",
         summary_opt,
     );
-    let _ = atomic_write_0600(&dest, &content);
+    if let Err(e) = atomic_write_0600(&dest, &content) {
+        eprintln!("tokprof: failed to write HTML report to {dest}: {e}");
+        return None;
+    }
     let mut serve_target = dest.clone();
     if html_arg.is_empty() {
         let parent = Path::new(jsonl_path).parent();
@@ -484,8 +487,11 @@ fn write_html_dashboard(
         {
             if let Some(p) = parent {
                 let latest = p.join("latest.html").to_string_lossy().into_owned();
-                let _ = atomic_write_0600(&latest, &content);
-                serve_target = latest;
+                if let Err(e) = atomic_write_0600(&latest, &content) {
+                    eprintln!("tokprof: warning: failed to update {latest}: {e}");
+                } else {
+                    serve_target = latest;
+                }
             }
         }
     }
@@ -545,7 +551,10 @@ fn write_csv_report(
         csv_arg.to_string()
     };
     let content = format!("{}\n", render_csv(records, gap, summary_opt));
-    let _ = atomic_write_0600(&dest, &content);
+    if let Err(e) = atomic_write_0600(&dest, &content) {
+        eprintln!("tokprof: failed to write CSV report to {dest}: {e}");
+        return None;
+    }
     if csv_arg.is_empty() {
         let parent = Path::new(jsonl_path).parent();
         if parent
@@ -555,7 +564,9 @@ fn write_csv_report(
         {
             if let Some(p) = parent {
                 let latest = p.join("latest.csv").to_string_lossy().into_owned();
-                let _ = atomic_write_0600(&latest, &content);
+                if let Err(e) = atomic_write_0600(&latest, &content) {
+                    eprintln!("tokprof: warning: failed to update {latest}: {e}");
+                }
             }
         }
     }
@@ -609,7 +620,7 @@ fn run_report(
     };
 
     if watch {
-        use std::io::{BufReader, Seek, SeekFrom};
+        use std::io::{Seek, SeekFrom};
         let mut offset = 0u64;
         let mut acc_records: Vec<crate::model::CallRecord> = Vec::new();
         let mut rendered_once = false;
@@ -631,12 +642,19 @@ fn run_report(
                         changed = true;
                     } else if let Ok(mut f) = fs::File::open(&resolved_path) {
                         if f.seek(SeekFrom::Start(offset)).is_ok() {
-                            let mut rdr = BufReader::new(f);
-                            let delta = crate::store::read_jsonl_from_bufread(&mut rdr, None);
-                            offset = cur_len;
-                            if !delta.is_empty() {
-                                acc_records.extend(delta);
-                                changed = true;
+                            let mut chunk = Vec::new();
+                            if f.read_to_end(&mut chunk).is_ok() {
+                                if let Some(last_nl) = chunk.iter().rposition(|&b| b == b'\n') {
+                                    let complete = &chunk[..=last_nl];
+                                    let mut rdr = std::io::Cursor::new(complete);
+                                    let delta =
+                                        crate::store::read_jsonl_from_bufread(&mut rdr, None);
+                                    offset = offset.saturating_add(complete.len() as u64);
+                                    if !delta.is_empty() {
+                                        acc_records.extend(delta);
+                                        changed = true;
+                                    }
+                                }
                             }
                         }
                     }
@@ -967,7 +985,12 @@ fn parse_args(argv: &[String]) -> Result<CliOpts, String> {
                     opts.html = Some(String::new());
                 }
             }
-            "--no-html" => opts.no_html = true,
+            "--no-html" => {
+                if opts.html.is_some() {
+                    eprintln!("tokprof: warning: conflicting flags --html and --no-html (--no-html takes precedence)");
+                }
+                opts.no_html = true;
+            }
             "--csv" => {
                 if let Some(nxt) = pre.get(i + 1) {
                     if !nxt.starts_with('-') && !SUBCOMMANDS.contains(&nxt.as_str()) {
@@ -980,7 +1003,12 @@ fn parse_args(argv: &[String]) -> Result<CliOpts, String> {
                     opts.csv = Some(String::new());
                 }
             }
-            "--no-csv" => opts.no_csv = true,
+            "--no-csv" => {
+                if opts.csv.is_some() {
+                    eprintln!("tokprof: warning: conflicting flags --csv and --no-csv (--no-csv takes precedence)");
+                }
+                opts.no_csv = true;
+            }
             "--open" => opts.open = true,
             "--prices" => {
                 i += 1;
@@ -1042,7 +1070,15 @@ fn parse_args(argv: &[String]) -> Result<CliOpts, String> {
             "--gap" => {
                 i += 1;
                 if let Some(v) = pre.get(i) {
-                    opts.gap = v.parse::<f64>().unwrap_or(5.0);
+                    match v.parse::<f64>() {
+                        Ok(g) if crate::hardening::is_valid_nonneg_finite(g) => opts.gap = g,
+                        _ => {
+                            eprintln!(
+                                "tokprof: warning: invalid --gap value '{v}'; using default 5.0s"
+                            );
+                            opts.gap = 5.0;
+                        }
+                    }
                 }
             }
             "--json" => opts.json_flag = true,
@@ -1174,6 +1210,8 @@ fn parse_args(argv: &[String]) -> Result<CliOpts, String> {
                 {
                     opts.command_tail.extend_from_slice(&pre[i..]);
                     break;
+                } else if tok.starts_with('-') && tok != "-" {
+                    return Err(format!("unknown option: {tok}"));
                 } else {
                     opts.positionals.push(tok.clone());
                 }
@@ -1588,13 +1626,47 @@ pub fn run_cli(argv: &[String]) -> i32 {
                 text.push('\n');
             }
             if let Some(ref of) = opts.out {
-                let _ = atomic_write_0600(of, &text);
+                if let Err(e) = atomic_write_0600(of, &text) {
+                    eprintln!("tokprof: failed to write export to {of}: {e}");
+                    return 1;
+                }
             } else {
                 print!("{text}");
             }
             0
         }
         "clean" => {
+            fn is_tokprof_artifact_file(p: &Path) -> bool {
+                let nm = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+                if !p.is_file() || nm == "latest.html" || nm == "latest.csv" {
+                    return false;
+                }
+                let is_ext = nm.ends_with(".jsonl")
+                    || nm.ends_with(".jsonl.gz")
+                    || nm.ends_with(".html")
+                    || nm.ends_with(".csv");
+                if !is_ext {
+                    return false;
+                }
+                let in_dot_tokprof = p
+                    .parent()
+                    .and_then(|par| par.file_name())
+                    .and_then(|s| s.to_str())
+                    == Some(".tokprof");
+                if in_dot_tokprof || nm.starts_with("tokprof") || nm.starts_with("session-") || nm.starts_with("az-") {
+                    return true;
+                }
+                if let Ok(mut f) = fs::File::open(p) {
+                    let mut head = [0u8; 512];
+                    if let Ok(n) = f.read(&mut head) {
+                        let s = String::from_utf8_lossy(&head[..n]);
+                        return s.contains("\"segments\"")
+                            || s.contains("tokprof")
+                            || s.starts_with("row_type,session,turn,call_index");
+                    }
+                }
+                false
+            }
             let dir = opts
                 .positionals
                 .first()
@@ -1611,14 +1683,7 @@ pub fn run_cli(argv: &[String]) -> i32 {
                 .flatten()
                 .filter_map(Result::ok)
                 .map(|e| e.path())
-                .filter(|p| {
-                    let nm = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
-                    p.is_file()
-                        && (nm.ends_with(".jsonl")
-                            || nm.ends_with(".jsonl.gz")
-                            || (nm.ends_with(".html") && nm != "latest.html")
-                            || (nm.ends_with(".csv") && nm != "latest.csv"))
-                })
+                .filter(|p| is_tokprof_artifact_file(p))
                 .filter(|p| {
                     let abs = fs::canonicalize(p)
                         .unwrap_or_else(|_| p.clone())
@@ -1790,6 +1855,11 @@ pub fn run_cli(argv: &[String]) -> i32 {
             } else {
                 ai_res
             };
+            if opts.token.is_some() {
+                eprintln!(
+                    "tokprof: warning: passing --token on the command line may expose it in process listings; prefer TOKPROF_AZURE_TOKEN env var"
+                );
+            }
             let bearer = match obtain_azure_bearer_token(opts.token.as_deref(), resource) {
                 Ok(t) => t,
                 Err(e) => {

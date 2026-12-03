@@ -36,7 +36,7 @@ QUICK START & EXAMPLES
        $ tokprof report --format csv                 # print CSV to stdout (session / turn / call rows + prompts)
        $ tokprof report --format csv --out run.csv   # save CSV to a specific file
        $ tokprof report --csv --html --open          # write .tokprof/latest.csv & latest.html and open browser
-       $ tokprof report --watch                      # live-refreshing terminal dashboard (1s interval)
+       $ tokprof report --watch                      # live-refreshing terminal dashboard (500ms interval)
        $ tokprof report --prices prices.json         # include estimated cost from your price table
 
   4) Private DNS, on-prem vLLM / Ollama / TGI / LiteLLM, and private CAs:

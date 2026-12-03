@@ -183,7 +183,12 @@ impl TokenCounter {
                     };
                     if let Ok(mut guard) = COUNT_SHARDS[shard_idx].lock() {
                         if guard.len() >= MAX_SHARD_ENTRIES {
-                            guard.clear();
+                            let drop_count = guard.len() / 2;
+                            let victims: Vec<CacheKey> =
+                                guard.keys().take(drop_count).copied().collect();
+                            for v in victims {
+                                guard.remove(&v);
+                            }
                         }
                         guard.insert(key, n);
                     }
@@ -241,11 +246,12 @@ const OPENAI_PREFIXES: &[&str] = &[
 pub fn encoding_for(model: Option<&str>) -> (&'static str, bool) {
     let raw = model.unwrap_or("").trim().to_ascii_lowercase();
     let m = raw.rsplit('/').next().unwrap_or(raw.as_str());
-    if (m.starts_with("gpt-3.5") || m.starts_with("gpt-4-") || m.starts_with("gpt-4"))
+    if (m.starts_with("gpt-3.5") || m == "gpt-4" || m.starts_with("gpt-4-"))
         && !(m.starts_with("gpt-4o")
             || m.starts_with("gpt-4.1")
             || m.starts_with("gpt-4.5")
-            || m.starts_with("gpt-5"))
+            || m.starts_with("gpt-5")
+            || m.starts_with("gpt-6"))
     {
         return ("cl100k_base", false);
     }
@@ -253,6 +259,7 @@ pub fn encoding_for(model: Option<&str>) -> (&'static str, bool) {
         || m.contains("gpt-4o")
         || m.contains("gpt-4.1")
         || m.contains("gpt-5")
+        || m.contains("gpt-6")
     {
         return ("o200k_base", false);
     }
@@ -283,7 +290,9 @@ pub fn get_counter(model: Option<&str>, prefer_tiktoken: bool) -> TokenCounter {
             custom,
             "o200k_base" | "cl100k_base" | "p50k_base" | "r50k_base"
         ) {
-            if let Some(c) = TokenCounter::tiktoken(custom, false) {
+            let (expected_enc, model_approx) = encoding_for(model);
+            let approx = model_approx || expected_enc != custom;
+            if let Some(c) = TokenCounter::tiktoken(custom, approx) {
                 return c;
             }
         }

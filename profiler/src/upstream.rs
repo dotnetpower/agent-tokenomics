@@ -99,9 +99,19 @@ pub fn make_upstream_tls_config() -> Arc<ClientConfig> {
 
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     if insecure {
-        eprintln!(
-            "tokprof: WARNING: upstream TLS certificate verification is disabled (--insecure-upstream)"
-        );
+        let scoped = std::env::var("TOKPROF_INSECURE_UPSTREAM_HOSTS")
+            .ok()
+            .filter(|s| !s.trim().is_empty());
+        let ack = std::env::var("TOKPROF_INSECURE_UPSTREAM_ACK").ok().as_deref() == Some("1");
+        if scoped.is_none() && !ack {
+            eprintln!(
+                "tokprof: WARNING: global upstream TLS certificate verification is disabled (--insecure-upstream); set TOKPROF_INSECURE_UPSTREAM_HOSTS=<host> or TOKPROF_INSECURE_UPSTREAM_ACK=1 to acknowledge"
+            );
+        } else {
+            eprintln!(
+                "tokprof: WARNING: upstream TLS certificate verification is disabled (--insecure-upstream)"
+            );
+        }
         let cfg = ClientConfig::builder_with_provider(provider)
             .with_safe_default_protocol_versions()
             .expect("default TLS protocol versions")
@@ -312,6 +322,7 @@ pub fn upstream_io_timeout() -> Duration {
 
 pub fn connect_tcp_timeout(host: &str, port: u16, timeout: Duration) -> std::io::Result<TcpStream> {
     let io_timeout = upstream_io_timeout();
+    let allow_imds = std::env::var("TOKPROF_ALLOW_IMDS").ok().as_deref() == Some("1");
     if host == "127.0.0.1" || host == "localhost" {
         let s = TcpStream::connect_timeout(&SocketAddr::from(([127, 0, 0, 1], port)), timeout)?;
         let _ = s.set_nodelay(true);
@@ -319,7 +330,13 @@ pub fn connect_tcp_timeout(host: &str, port: u16, timeout: Duration) -> std::io:
         let _ = s.set_write_timeout(Some(io_timeout));
         return Ok(s);
     }
-    if let Ok(ip) = host.trim_matches(|c| c == '[' || c == ']').parse::< std::net::IpAddr>() {
+    if let Ok(ip) = host.trim_matches(|c| c == '[' || c == ']').parse::<std::net::IpAddr>() {
+        if !allow_imds && crate::hardening::is_blocked_metadata_ip(ip) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                format!("refusing connection to metadata IP '{ip}' (set TOKPROF_ALLOW_IMDS=1 to override)"),
+            ));
+        }
         let s = TcpStream::connect_timeout(&SocketAddr::new(ip, port), timeout)?;
         let _ = s.set_nodelay(true);
         let _ = s.set_read_timeout(Some(io_timeout));
@@ -340,6 +357,16 @@ pub fn connect_tcp_timeout(host: &str, port: u16, timeout: Duration) -> std::io:
     }
     let mut last_err = None;
     for addr in addrs {
+        if !allow_imds && crate::hardening::is_blocked_metadata_ip(addr.ip()) {
+            last_err = Some(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                format!(
+                    "refusing connection to resolved metadata IP '{}' for host '{host}' (DNS rebinding guard)",
+                    addr.ip()
+                ),
+            ));
+            continue;
+        }
         match TcpStream::connect_timeout(&addr, timeout) {
             Ok(s) => {
                 let _ = s.set_nodelay(true);
@@ -359,6 +386,24 @@ pub fn connect_via_proxy(
     port: u16,
     timeout: Duration,
 ) -> std::io::Result<TcpStream> {
+    if !crate::hardening::is_safe_http_header_value(host)
+        || host.contains('\r')
+        || host.contains('\n')
+        || host.chars().any(|c| c.is_whitespace())
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "invalid host for HTTP proxy CONNECT (CRLF/control chars rejected)",
+        ));
+    }
+    if let Some(ref auth) = proxy.auth {
+        if !crate::hardening::is_safe_http_header_value(auth) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "invalid Proxy-Authorization header value (CRLF/control chars rejected)",
+            ));
+        }
+    }
     let mut sock = connect_tcp_timeout(&proxy.host, proxy.port, timeout)?;
     let mut lines = vec![
         format!("CONNECT {host}:{port} HTTP/1.1"),
@@ -371,16 +416,16 @@ pub fn connect_via_proxy(
     sock.write_all(req.as_bytes())?;
 
     let mut buf = Vec::with_capacity(512);
-    let mut chunk = [0u8; 4096];
-    while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
-        let n = sock.read(&mut chunk)?;
+    let mut byte = [0u8; 1];
+    while !buf.ends_with(b"\r\n\r\n") {
+        let n = sock.read(&mut byte)?;
         if n == 0 {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::UnexpectedEof,
                 "proxy closed connection during CONNECT",
             ));
         }
-        buf.extend_from_slice(&chunk[..n]);
+        buf.push(byte[0]);
         if buf.len() > 65_536 {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,

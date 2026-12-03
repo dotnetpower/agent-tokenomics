@@ -23,40 +23,45 @@ pub fn doc_link(stage: &str) -> String {
     }
 }
 
+fn usage_i64(r: &CallRecord, key: &str) -> Option<i64> {
+    let v = r.usage.get(key)?;
+    if let Some(n) = v.as_i64() {
+        return Some(n.max(0));
+    }
+    if let Some(f) = v.as_f64().filter(|f| f.is_finite() && *f >= 0.0) {
+        return Some(f.round().min(i64::MAX as f64) as i64);
+    }
+    if let Some(s) = v.as_str() {
+        if let Ok(f) = s.trim().parse::<f64>() {
+            if f.is_finite() && f >= 0.0 {
+                return Some(f.round().min(i64::MAX as f64) as i64);
+            }
+        }
+    }
+    None
+}
+
 pub fn rec_input(r: &CallRecord) -> i64 {
-    r.usage
-        .get("input_total")
-        .and_then(|v| v.as_i64())
-        .unwrap_or(r.est_input)
+    match usage_i64(r, "input_total") {
+        Some(v) if v > 0 || r.est_input == 0 => v,
+        _ => r.est_input,
+    }
 }
 
 pub fn rec_cached(r: &CallRecord) -> i64 {
-    r.usage
-        .get("cached")
-        .and_then(|v| v.as_i64())
-        .unwrap_or(0)
+    usage_i64(r, "cached").unwrap_or(0)
 }
 
 pub fn rec_cache_write(r: &CallRecord) -> i64 {
-    r.usage
-        .get("cache_write")
-        .and_then(|v| v.as_i64())
-        .unwrap_or(0)
+    usage_i64(r, "cache_write").unwrap_or(0)
 }
 
 pub fn rec_reasoning(r: &CallRecord) -> i64 {
-    r.usage
-        .get("reasoning")
-        .and_then(|v| v.as_i64())
-        .unwrap_or(0)
+    usage_i64(r, "reasoning").unwrap_or(0)
 }
 
 pub fn rec_output(r: &CallRecord) -> i64 {
-    r.usage
-        .get("output")
-        .and_then(|v| v.as_i64())
-        .or(r.output_est)
-        .unwrap_or(0)
+    usage_i64(r, "output").or(r.output_est).unwrap_or(0)
 }
 
 pub fn median_i64(vals: &[i64]) -> i64 {
@@ -69,7 +74,7 @@ pub fn median_i64(vals: &[i64]) -> i64 {
     if s.len() % 2 == 1 {
         s[mid]
     } else {
-        (s[mid - 1] + s[mid]) / 2
+        crate::hardening::safe_midpoint_i64(s[mid - 1], s[mid])
     }
 }
 
@@ -119,6 +124,11 @@ pub fn sorted_records(records: &[CallRecord]) -> Vec<CallRecord> {
 }
 
 pub fn group_requests_ref<'a>(ordered: &'a [CallRecord], gap_s: f64) -> Vec<Vec<&'a CallRecord>> {
+    let gap_s = if crate::hardening::is_valid_nonneg_finite(gap_s) {
+        gap_s
+    } else {
+        5.0
+    };
     let distinct_convs: HashSet<&str> = ordered.iter().filter_map(|r| r.conv.as_deref()).collect();
     if distinct_convs.len() >= 2 {
         let mut by_stream: BTreeMap<&str, Vec<&'a CallRecord>> = BTreeMap::new();
@@ -331,6 +341,10 @@ pub struct CallDetail {
     pub reasoning: i64,
     pub latency_ms: Option<i64>,
     pub status: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pid: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comm: Option<String>,
     pub inferred_history: bool,
     pub prompts: CallPrompts,
 }
@@ -699,7 +713,11 @@ fn build_call_detail(
         tool_result: tr_tok,
         response_schema: rs_tok,
         other: other_tok,
-        residual: rec.residual.unwrap_or(0),
+        residual: if usage_i64(rec, "input_total") == Some(0) && rec.est_input > 0 {
+            0
+        } else {
+            rec.residual.unwrap_or(0)
+        },
         input_total: rec_input(rec),
         cached: rec_cached(rec),
         cache_write: rec_cache_write(rec),
@@ -707,6 +725,8 @@ fn build_call_detail(
         reasoning: rec_reasoning(rec),
         latency_ms: rec.latency_ms,
         status: rec.status,
+        pid: rec.pid,
+        comm: rec.comm.clone(),
         inferred_history: inferred_hist > 0,
         prompts: CallPrompts {
             system: s_sys,
@@ -936,7 +956,9 @@ pub fn compute_by_kind(
                 *totals.entry("history_user".to_string()).or_insert(0) += inf;
             }
             if let Some(res) = r.residual {
-                *totals.entry("residual".to_string()).or_insert(0) += res;
+                if !(usage_i64(r, "input_total") == Some(0) && r.est_input > 0) {
+                    *totals.entry("residual".to_string()).or_insert(0) += res;
+                }
             }
             reported_total += rec_input(r);
         }
@@ -1141,7 +1163,7 @@ pub fn findings(
     }
 
     if have_cache && ordered.len() > 3 {
-        let pct = 100.0 * (cached as f64) / (total_in as f64);
+        let pct = crate::hardening::clamp_pct_0_100(cached as f64, total_in as f64);
         if pct < 30.0 {
             out.push(Finding {
                 severity: "medium".to_string(),
@@ -1593,10 +1615,7 @@ pub fn summarize(records: &[CallRecord], gap_s: f64) -> SummaryReport {
     SummaryReport {
         calls: ordered.len(),
         input_total,
-        output_total: ordered
-            .iter()
-            .filter_map(|r| r.usage.get("output").and_then(|v| v.as_i64()))
-            .sum(),
+        output_total: ordered.iter().map(rec_output).sum(),
         reasoning_total: ordered.iter().map(rec_reasoning).sum(),
         cached_total: ordered.iter().map(rec_cached).sum(),
         cache_write_total: ordered.iter().map(rec_cache_write).sum(),
@@ -1635,6 +1654,9 @@ fn val_as_f64(v: Option<&Value>) -> Option<f64> {
 
 pub fn builtin_prices() -> Map<String, Value> {
     let doc = json!({
+        "gpt-5.4": {"input": 2.50, "cached": 0.25, "output": 15.0},
+        "gpt-5.2": {"input": 1.75, "cached": 0.175, "output": 14.0},
+        "gpt-5.1": {"input": 1.25, "cached": 0.125, "output": 10.0},
         "gpt-5": {"input": 1.25, "cached": 0.125, "output": 10.0},
         "gpt-5-mini": {"input": 0.25, "cached": 0.025, "output": 2.0},
         "gpt-5-nano": {"input": 0.05, "cached": 0.005, "output": 0.40},
@@ -1647,13 +1669,18 @@ pub fn builtin_prices() -> Map<String, Value> {
         "o3-mini": {"input": 1.10, "cached": 0.55, "output": 4.40},
         "o4-mini": {"input": 1.10, "cached": 0.275, "output": 4.40},
         "o1": {"input": 15.0, "cached": 7.50, "output": 60.0},
-        "claude-opus-4": {"input": 15.0, "cached": 1.50, "cache_write": 18.75, "output": 75.0},
-        "claude-sonnet-4": {"input": 3.0, "cached": 0.30, "cache_write": 3.75, "output": 15.0, "long_context_threshold": 200000, "input_long": 6.0, "output_long": 22.5},
+        "claude-opus-4-6": {"input": 5.0, "cached": 0.50, "cache_write": 6.25, "cache_write_1h": 10.0, "output": 25.0},
+        "claude-opus-4-5": {"input": 5.0, "cached": 0.50, "cache_write": 6.25, "cache_write_1h": 10.0, "output": 25.0},
+        "claude-sonnet-4-6": {"input": 3.0, "cached": 0.30, "cache_write": 3.75, "cache_write_1h": 6.0, "output": 15.0, "long_context_threshold": 200000, "input_long": 6.0, "output_long": 22.5},
+        "claude-sonnet-4-5": {"input": 3.0, "cached": 0.30, "cache_write": 3.75, "cache_write_1h": 6.0, "output": 15.0, "long_context_threshold": 200000, "input_long": 6.0, "output_long": 22.5},
+        "claude-opus-4": {"input": 15.0, "cached": 1.50, "cache_write": 18.75, "cache_write_1h": 30.0, "output": 75.0},
+        "claude-sonnet-4": {"input": 3.0, "cached": 0.30, "cache_write": 3.75, "cache_write_1h": 6.0, "output": 15.0, "long_context_threshold": 200000, "input_long": 6.0, "output_long": 22.5},
         "claude-3-7-sonnet": {"input": 3.0, "cached": 0.30, "cache_write": 3.75, "output": 15.0},
         "claude-3-5-sonnet": {"input": 3.0, "cached": 0.30, "cache_write": 3.75, "output": 15.0},
         "claude-3-5-haiku": {"input": 0.80, "cached": 0.08, "cache_write": 1.0, "output": 4.0},
         "gemini-2.5-pro": {"input": 1.25, "cached": 0.3125, "output": 10.0, "long_context_threshold": 200000, "input_long": 2.50, "output_long": 15.0},
         "gemini-2.5-flash": {"input": 0.30, "cached": 0.075, "output": 2.50},
+        "gemini-2.5-flash-lite": {"input": 0.10, "cached": 0.025, "output": 0.40},
         "gemini-2.0-flash": {"input": 0.10, "cached": 0.025, "output": 0.40},
         "deepseek-chat": {"input": 0.27, "cached": 0.07, "output": 1.10},
         "deepseek-reasoner": {"input": 0.55, "cached": 0.14, "output": 2.19}
@@ -1721,20 +1748,26 @@ pub fn estimate_cost(records: &[CallRecord], prices: &Map<String, Value>) -> Cos
 
         let long_thresh = val_as_f64(p.get("long_context_threshold")).map(|v| v as i64);
         let is_long = long_thresh.is_some_and(|th| in_tok > th);
-        let p_in = if is_long {
+        let p_in_opt = if is_long {
             val_as_f64(p.get("input_long")).or_else(|| val_as_f64(p.get("input")))
         } else {
             val_as_f64(p.get("input"))
-        }
-        .unwrap_or(0.0);
-        let p_cached = val_as_f64(p.get("cached")).unwrap_or(p_in);
-        let p_cwrite = val_as_f64(p.get("cache_write")).unwrap_or(p_in * 1.25);
-        let p_out = if is_long {
+        };
+        let p_out_opt = if is_long {
             val_as_f64(p.get("output_long")).or_else(|| val_as_f64(p.get("output")))
         } else {
             val_as_f64(p.get("output"))
-        }
-        .unwrap_or(0.0);
+        };
+        let (Some(p_in), Some(p_out)) = (p_in_opt, p_out_opt) else {
+            missing.insert(if model_key.is_empty() {
+                "?".to_string()
+            } else {
+                model_key.to_string()
+            });
+            continue;
+        };
+        let p_cached = val_as_f64(p.get("cached")).unwrap_or(p_in);
+        let p_cwrite = val_as_f64(p.get("cache_write")).unwrap_or(p_in * 1.25);
         total += ((uncached as f64) * p_in
             + (cached as f64) * p_cached
             + (cwrite as f64) * p_cwrite
@@ -1745,6 +1778,34 @@ pub fn estimate_cost(records: &[CallRecord], prices: &Map<String, Value>) -> Cos
         total,
         models_without_price: missing.into_iter().collect(),
     }
+}
+
+fn sample_uniform_usize(next_u64: &mut impl FnMut() -> u64, bound: usize) -> usize {
+    if bound <= 1 {
+        return 0;
+    }
+    let b = bound as u64;
+    let zone = u64::MAX - (u64::MAX % b);
+    loop {
+        let v = next_u64();
+        if v < zone {
+            return (v % b) as usize;
+        }
+    }
+}
+
+fn quantile_sorted(sorted: &[f64], q: f64) -> f64 {
+    if sorted.is_empty() {
+        return 0.0;
+    }
+    if sorted.len() == 1 {
+        return sorted[0];
+    }
+    let pos = q.clamp(0.0, 1.0) * ((sorted.len() - 1) as f64);
+    let lo = (pos.floor() as usize).min(sorted.len() - 1);
+    let hi = (lo + 1).min(sorted.len() - 1);
+    let frac = pos - (lo as f64);
+    sorted[lo] + frac * (sorted[hi] - sorted[lo])
 }
 
 pub fn bootstrap_diff(a: &[f64], b: &[f64], n: usize, seed: u64) -> Option<(f64, f64, f64)> {
@@ -1768,12 +1829,12 @@ pub fn bootstrap_diff(a: &[f64], b: &[f64], n: usize, seed: u64) -> Option<(f64,
     for _ in 0..n {
         let mut sa = 0.0;
         for _ in 0..na {
-            let idx = (next_u64() as usize) % na;
+            let idx = sample_uniform_usize(&mut next_u64, na);
             sa += a[idx];
         }
         let mut sb = 0.0;
         for _ in 0..nb {
-            let idx = (next_u64() as usize) % nb;
+            let idx = sample_uniform_usize(&mut next_u64, nb);
             sb += b[idx];
         }
         diffs.push(sb * inv_b - sa * inv_a);
@@ -1782,9 +1843,11 @@ pub fn bootstrap_diff(a: &[f64], b: &[f64], n: usize, seed: u64) -> Option<(f64,
     let mean_a = a.iter().sum::<f64>() * inv_a;
     let mean_b = b.iter().sum::<f64>() * inv_b;
     let point = mean_b - mean_a;
-    let lo_idx = ((0.025 * (n as f64)) as usize).min(n - 1);
-    let hi_idx = (((0.975 * (n as f64)) as usize).saturating_sub(1)).min(n - 1);
-    Some((point, diffs[lo_idx], diffs[hi_idx]))
+    Some((
+        point,
+        quantile_sorted(&diffs, 0.025),
+        quantile_sorted(&diffs, 0.975),
+    ))
 }
 
 pub fn paired_bootstrap_diff(pairs: &[(f64, f64)], n: usize, seed: u64) -> Option<(f64, f64, f64)> {
@@ -1806,18 +1869,29 @@ pub fn paired_bootstrap_diff(pairs: &[(f64, f64)], n: usize, seed: u64) -> Optio
     for _ in 0..n {
         let mut s = 0.0;
         for _ in 0..m {
-            s += deltas[(next_u64() as usize) % m];
+            s += deltas[sample_uniform_usize(&mut next_u64, m)];
         }
         samples.push(s * inv_m);
     }
     samples.sort_by(|x, y| x.partial_cmp(y).unwrap_or(std::cmp::Ordering::Equal));
     let point = deltas.iter().sum::<f64>() * inv_m;
-    let lo_idx = ((0.025 * (n as f64)) as usize).min(n - 1);
-    let hi_idx = (((0.975 * (n as f64)) as usize).saturating_sub(1)).min(n - 1);
-    Some((point, samples[lo_idx], samples[hi_idx]))
+    Some((
+        point,
+        quantile_sorted(&samples, 0.025),
+        quantile_sorted(&samples, 0.975),
+    ))
 }
 
 pub fn compare(before: &[CallRecord], after: &[CallRecord], gap_s: f64) -> Value {
+    compare_with_prices(before, after, gap_s, None)
+}
+
+pub fn compare_with_prices(
+    before: &[CallRecord],
+    after: &[CallRecord],
+    gap_s: f64,
+    custom_prices: Option<&Map<String, Value>>,
+) -> Value {
     let ga = group_requests(before, gap_s);
     let gb = group_requests(after, gap_s);
 
@@ -1897,9 +1971,16 @@ pub fn compare(before: &[CallRecord], after: &[CallRecord], gap_s: f64) -> Value
         }
     }
 
-    let bprices = builtin_prices();
-    let cost_before = estimate_cost(before, &bprices).total;
-    let cost_after = estimate_cost(after, &bprices).total;
+    let owned_prices;
+    let prices_ref = match custom_prices {
+        Some(p) => p,
+        None => {
+            owned_prices = builtin_prices();
+            &owned_prices
+        }
+    };
+    let cost_before = estimate_cost(before, prices_ref).total;
+    let cost_after = estimate_cost(after, prices_ref).total;
     let err_before = if before.is_empty() {
         0.0
     } else {

@@ -135,6 +135,8 @@ const OVERRIDDEN: &[&str] = &[
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SessionState {
     pub pid: u32,
+    #[serde(default)]
+    pub proc_start_time: Option<u64>,
     pub port: u16,
     pub out: String,
     pub started: f64,
@@ -187,6 +189,34 @@ pub fn read_state(path: &str) -> Option<SessionState> {
     serde_json::from_str::<SessionState>(&raw).ok()
 }
 
+pub fn pid_start_time(pid: u32) -> Option<u64> {
+    if pid == 0 {
+        return None;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        let after_comm = stat.rsplit_once(')')?.1;
+        let fields: Vec<&str> = after_comm.split_whitespace().collect();
+        fields.get(19)?.parse::<u64>().ok()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = pid;
+        None
+    }
+}
+
+pub fn pid_alive_for_state(st: &SessionState) -> bool {
+    if !pid_alive(st.pid) {
+        return false;
+    }
+    if let (Some(expected), Some(actual)) = (st.proc_start_time, pid_start_time(st.pid)) {
+        return expected == actual;
+    }
+    true
+}
+
 pub fn pid_alive(pid: u32) -> bool {
     if pid == 0 {
         return false;
@@ -233,7 +263,28 @@ pub fn health(port: u16) -> Option<Value> {
     let mut resp = String::new();
     sock.read_to_string(&mut resp).ok()?;
     let (_, body) = resp.split_once("\r\n\r\n")?;
-    serde_json::from_str::<Value>(body.trim()).ok()
+    let val = serde_json::from_str::<Value>(body.trim()).ok()?;
+    if val.get("service").and_then(|v| v.as_str()) != Some("tokprof")
+        && val.get("ok").and_then(|v| v.as_bool()) != Some(true)
+    {
+        return None;
+    }
+    Some(val)
+}
+
+pub fn health_matches_state(st: &SessionState) -> Option<Value> {
+    let val = health(st.port)?;
+    if let Some(svc) = val.get("service").and_then(|v| v.as_str()) {
+        if svc != "tokprof" {
+            return None;
+        }
+    }
+    if let Some(hp) = val.get("pid").and_then(|v| v.as_u64()) {
+        if hp != u64::from(st.pid) {
+            return None;
+        }
+    }
+    Some(val)
 }
 
 fn post_shutdown(port: u16, token: &str) -> bool {
@@ -398,6 +449,7 @@ pub fn serve(
         .unwrap_or(0.0);
     let st_obj = SessionState {
         pid: std::process::id(),
+        proc_start_time: pid_start_time(std::process::id()),
         port,
         out: abs_out,
         started: started_ts,
@@ -460,7 +512,7 @@ pub fn start(
     comms: &str,
 ) -> i32 {
     if let Some(existing) = read_state(state_file) {
-        if pid_alive(existing.pid) && health(existing.port).is_some() {
+        if pid_alive_for_state(&existing) && health(existing.port).is_some() {
             eprintln!(
                 "tokprof: a session is already running (pid {}, port {}); use `tokprof status`",
                 existing.pid, existing.port
@@ -469,6 +521,41 @@ pub fn start(
         }
         let _ = fs::remove_file(state_file);
     }
+    let lock_path = format!("{state_file}.lock");
+    if let Some(parent) = Path::new(&lock_path).parent() {
+        if !parent.as_os_str().is_empty() {
+            let _ = fs::create_dir_all(parent);
+        }
+    }
+    let lock_acquired = fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(&lock_path)
+        .is_ok();
+    if !lock_acquired {
+        let stale = fs::metadata(&lock_path)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|mt| mt.elapsed().ok())
+            .is_some_and(|age| age > Duration::from_secs(30));
+        if stale {
+            let _ = fs::remove_file(&lock_path);
+            let _ = fs::OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .open(&lock_path);
+        } else {
+            eprintln!("tokprof: another session start is already in progress ({lock_path})");
+            return 1;
+        }
+    }
+    struct LockGuard(String);
+    impl Drop for LockGuard {
+        fn drop(&mut self) {
+            let _ = fs::remove_file(&self.0);
+        }
+    }
+    let _lock_guard = LockGuard(lock_path);
     let mut use_ebpf = use_ebpf_opt.unwrap_or(cfg!(target_os = "linux"));
     if use_ebpf {
         use_ebpf = ebpf_can_run(None, true).is_some();
@@ -614,9 +701,9 @@ pub fn status_with_format(state_file: &str, as_json: bool) -> i32 {
 
 fn quote_shell(shell: &str, value: &str) -> String {
     match shell {
-        "powershell" => format!("'{}'", value.replace('\'', "''")),
-        "cmd" => value.to_string(),
-        _ => format!("'{}'", value.replace('\'', "'\"'\"'")),
+        "powershell" => crate::hardening::shell_escape_ps(value),
+        "cmd" => crate::hardening::shell_escape_cmd(value),
+        _ => crate::hardening::shell_escape_posix(value),
     }
 }
 
@@ -747,6 +834,24 @@ pub fn stop(state_file: &str, force: bool) -> i32 {
         }
         thread::sleep(Duration::from_millis(sleep_ms));
         sleep_ms = (sleep_ms * 3 / 2).min(80);
+    }
+    if pid_alive(st.pid) {
+        #[cfg(unix)]
+        {
+            let _ = Command::new("kill")
+                .args(["-KILL", &st.pid.to_string()])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+            thread::sleep(Duration::from_millis(200));
+        }
+    }
+    if pid_alive(st.pid) {
+        eprintln!(
+            "tokprof: failed to stop session pid {}; keeping state file '{}'",
+            st.pid, state_file
+        );
+        return 1;
     }
     let _ = fs::remove_file(state_file);
     println!("tokprof: session stopped. Recorded data: {}", st.out);

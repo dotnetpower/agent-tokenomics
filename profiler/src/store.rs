@@ -4,8 +4,9 @@ use flate2::write::GzEncoder;
 use flate2::Compression;
 use serde_json::Value;
 use std::fs::{self, File, OpenOptions};
-use std::io::{BufRead, BufReader, BufWriter, Read, Write};
+use std::io::{BufRead, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
 enum WriterBackend {
@@ -16,6 +17,7 @@ enum WriterBackend {
 pub struct JsonlWriter {
     pub path: String,
     inner: Mutex<Option<WriterBackend>>,
+    write_errors: AtomicU64,
 }
 
 impl JsonlWriter {
@@ -49,7 +51,19 @@ impl JsonlWriter {
         Ok(Self {
             path: p,
             inner: Mutex::new(Some(backend)),
+            write_errors: AtomicU64::new(0),
         })
+    }
+
+    pub fn write_errors(&self) -> u64 {
+        self.write_errors.load(Ordering::Relaxed)
+    }
+
+    fn record_io_err(&self, context: &str, err: std::io::Error) {
+        let prev = self.write_errors.fetch_add(1, Ordering::Relaxed);
+        if prev == 0 {
+            eprintln!("tokprof: JSONL {context} error on '{}': {err}", self.path);
+        }
     }
 
     pub fn write_record(&self, rec: &CallRecord) {
@@ -67,18 +81,33 @@ impl JsonlWriter {
     pub fn write_raw_line(&self, line: &str) {
         if let Ok(mut guard) = self.inner.lock() {
             if let Some(ref mut backend) = *guard {
-                match backend {
-                    WriterBackend::Plain(w) => {
-                        let _ = w.write_all(line.as_bytes());
-                        let _ = w.write_all(b"\n");
-                        let _ = w.flush();
-                    }
-                    WriterBackend::Gzip(w) => {
-                        let _ = w.write_all(line.as_bytes());
-                        let _ = w.write_all(b"\n");
-                        let _ = w.flush();
-                    }
+                let res = match backend {
+                    WriterBackend::Plain(w) => w
+                        .write_all(line.as_bytes())
+                        .and_then(|_| w.write_all(b"\n"))
+                        .and_then(|_| w.flush()),
+                    WriterBackend::Gzip(w) => w
+                        .write_all(line.as_bytes())
+                        .and_then(|_| w.write_all(b"\n"))
+                        .and_then(|_| w.flush()),
+                };
+                if let Err(e) = res {
+                    self.record_io_err("write", e);
                 }
+            }
+        }
+    }
+
+    fn flush_and_sync(backend: WriterBackend) -> std::io::Result<()> {
+        match backend {
+            WriterBackend::Plain(mut w) => {
+                w.flush()?;
+                w.get_ref().sync_all()
+            }
+            WriterBackend::Gzip(w) => {
+                let mut inner = w.finish()?;
+                inner.flush()?;
+                inner.get_ref().sync_all()
             }
         }
     }
@@ -86,13 +115,8 @@ impl JsonlWriter {
     pub fn close(&self) {
         if let Ok(mut guard) = self.inner.lock() {
             if let Some(backend) = guard.take() {
-                match backend {
-                    WriterBackend::Plain(mut w) => {
-                        let _ = w.flush();
-                    }
-                    WriterBackend::Gzip(w) => {
-                        let _ = w.finish();
-                    }
+                if let Err(e) = Self::flush_and_sync(backend) {
+                    self.record_io_err("close", e);
                 }
             }
         }
@@ -117,17 +141,20 @@ pub fn read_jsonl(path: &str, stats: Option<&mut ReadStats>) -> Vec<CallRecord> 
     let mut magic = [0u8; 2];
     let is_gz = path.to_ascii_lowercase().ends_with(".gz")
         || (file.read(&mut magic).ok() == Some(2) && magic == [0x1f, 0x8b]);
-    let Ok(reopened) = File::open(path) else {
+    if file.seek(SeekFrom::Start(0)).is_err() {
         return Vec::new();
-    };
+    }
     if is_gz {
-        let mut reader = BufReader::with_capacity(65_536, MultiGzDecoder::new(reopened));
+        let mut reader = BufReader::with_capacity(65_536, MultiGzDecoder::new(file));
         read_jsonl_from_bufread(&mut reader, stats)
     } else {
-        let mut reader = BufReader::with_capacity(65_536, reopened);
+        let mut reader = BufReader::with_capacity(65_536, file);
         read_jsonl_from_bufread(&mut reader, stats)
     }
 }
+
+const MAX_JSONL_RECORDS: usize = 500_000;
+const MAX_JSONL_TOTAL_BYTES: usize = 512 * 1024 * 1024;
 
 pub fn read_jsonl_from_bufread<R: BufRead>(
     reader: &mut R,
@@ -135,17 +162,28 @@ pub fn read_jsonl_from_bufread<R: BufRead>(
 ) -> Vec<CallRecord> {
     let mut raw_line = String::with_capacity(16_384);
     let mut out = Vec::new();
+    let mut total_bytes: usize = 0;
     loop {
+        if out.len() >= MAX_JSONL_RECORDS || total_bytes >= MAX_JSONL_TOTAL_BYTES {
+            eprintln!(
+                "tokprof: warning: JSONL input reached safety cap ({} records / {} bytes); stopping read",
+                out.len(),
+                total_bytes
+            );
+            break;
+        }
         raw_line.clear();
         match reader.read_line(&mut raw_line) {
             Ok(0) => break,
-            Ok(n) if n > 32 * 1024 * 1024 => {
-                if let Some(ref mut st) = stats {
-                    st.bad_lines += 1;
+            Ok(n) => {
+                total_bytes = total_bytes.saturating_add(n);
+                if n > 32 * 1024 * 1024 {
+                    if let Some(ref mut st) = stats {
+                        st.bad_lines += 1;
+                    }
+                    continue;
                 }
-                continue;
             }
-            Ok(_) => {}
             Err(_) => {
                 if let Some(ref mut st) = stats {
                     st.bad_lines += 1;
@@ -178,23 +216,51 @@ pub fn read_jsonl_from_bufread<R: BufRead>(
 }
 
 pub fn atomic_write_0600(dest: &str, content: &str) -> std::io::Result<()> {
+    static ATOMIC_SEQ: AtomicU64 = AtomicU64::new(1);
     let p = Path::new(dest);
     if let Some(parent) = p.parent() {
         if !parent.as_os_str().is_empty() {
             fs::create_dir_all(parent)?;
+            if fs::symlink_metadata(parent)
+                .map(|m| m.file_type().is_symlink())
+                .unwrap_or(false)
+            {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "refusing to write through symlink parent directory",
+                ));
+            }
         }
     }
-    let tmp = format!("{}.{}.tmp", dest, std::process::id());
+    if let Ok(meta) = fs::symlink_metadata(p) {
+        if meta.file_type().is_symlink() || meta.file_type().is_dir() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "refusing to overwrite symlink or directory destination",
+            ));
+        }
+    }
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.subsec_nanos())
+        .unwrap_or(0);
+    let seq = ATOMIC_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = format!("{}.{}.{}.{}.tmp", dest, std::process::id(), nanos, seq);
     let mut opts = OpenOptions::new();
-    opts.create(true).truncate(true).write(true);
+    opts.create_new(true).write(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
         opts.mode(0o600);
+        #[cfg(target_os = "linux")]
+        opts.custom_flags(0o400000 | 0o2000000); // O_NOFOLLOW | O_CLOEXEC
     }
     let mut f = opts.open(&tmp)?;
-    f.write_all(content.as_bytes())?;
-    f.flush()?;
+    if let Err(e) = f.write_all(content.as_bytes()).and_then(|_| f.sync_all()) {
+        drop(f);
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
     drop(f);
     if fs::rename(&tmp, dest).is_err() {
         let _ = fs::remove_file(dest);

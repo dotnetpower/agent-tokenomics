@@ -92,13 +92,25 @@ pub fn materialize_boot_dir() -> PathBuf {
     let base = std::env::var("TOKPROF_HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|_| {
-            let home = std::env::var("HOME")
-                .or_else(|_| std::env::var("USERPROFILE"))
-                .unwrap_or_else(|_| "/tmp".to_string());
-            PathBuf::from(home).join(".tokprof")
+            if let Ok(home) = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")) {
+                PathBuf::from(home).join(".tokprof")
+            } else {
+                std::env::temp_dir().join(format!("tokprof-pid-{}", std::process::id()))
+            }
         })
         .join("boot");
-    let _ = fs::create_dir_all(&base);
+    if let Ok(meta) = fs::symlink_metadata(&base) {
+        if meta.file_type().is_symlink() {
+            eprintln!(
+                "tokprof: refusing to materialize hooks into symlinked boot directory '{}'",
+                base.display()
+            );
+            return std::env::temp_dir().join(format!("tokprof-boot-safe-{}", std::process::id()));
+        }
+    }
+    if let Err(e) = fs::create_dir_all(&base) {
+        eprintln!("tokprof: failed to create boot directory '{}': {e}", base.display());
+    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -140,10 +152,16 @@ pub fn discover_env_endpoints(env_map: &BTreeMap<String, String>) -> Vec<(String
             continue;
         }
         let val = raw_val.trim();
-        if !val.starts_with("http://") && !val.starts_with("https://") {
+        let val_lower = val.to_ascii_lowercase();
+        if !val_lower.starts_with("http://") && !val_lower.starts_with("https://") {
             continue;
         }
-        if val.split("://").nth(1).unwrap_or("").contains('@') {
+        let after_scheme = val.split("://").nth(1).unwrap_or("");
+        let authority = after_scheme
+            .split(['/', '?', '#'])
+            .next()
+            .unwrap_or("");
+        if authority.contains('@') {
             continue;
         }
         let (_, host, _, _) = parse_url_parts(val);

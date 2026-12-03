@@ -103,20 +103,26 @@ class TokprofAddon:
             try:
                 body_bytes = json.dumps(payload).encode("utf-8")
                 headers = {"Content-Type": "application/json", "X-Tokprof-Token": self.token, "Connection": "keep-alive"}
+                delivered = False
+                last_err = None
                 for _attempt in range(2):
                     try:
                         if conn is None:
                             conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
                         conn.request("POST", "/__tokprof/ingest", body=body_bytes, headers=headers)
                         conn.getresponse().read()
+                        delivered = True
                         break
-                    except Exception:
+                    except Exception as exc:
+                        last_err = exc
                         try:
                             if conn is not None:
                                 conn.close()
                         except Exception:
                             pass
                         conn = None
+                if not delivered:
+                    self._warn("could not deliver a captured call after retries: %r" % (last_err,))
             except Exception as exc:
                 self._warn("could not deliver a captured call: %r" % (exc,))
             finally:
@@ -128,9 +134,11 @@ class TokprofAddon:
         loader.add_option("tokprof_token", str, "", "Ingest token of the tokprof gateway")
 
     def configure(self, updated):
+        import os
         from mitmproxy import ctx
 
-        self.port, self.token = int(ctx.options.tokprof_port or 0), ctx.options.tokprof_token or ""
+        self.port = int(ctx.options.tokprof_port or 0)
+        self.token = os.environ.get("TOKPROF_MITM_TOKEN") or ctx.options.tokprof_token or ""
 
     def _warn(self, msg):
         if not self._warned:

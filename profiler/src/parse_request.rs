@@ -120,12 +120,17 @@ pub struct ParsedRequest {
     pub cache_breakpoints: usize,
 }
 
-pub fn sorted_json(v: &Value) -> Value {
+const MAX_JSON_RECURSION_DEPTH: usize = 64;
+
+fn sorted_json_bounded(v: &Value, depth: usize) -> Value {
+    if depth >= MAX_JSON_RECURSION_DEPTH {
+        return v.clone();
+    }
     match v {
         Value::Object(map) => {
             let mut btree = BTreeMap::new();
             for (k, val) in map {
-                btree.insert(k.clone(), sorted_json(val));
+                btree.insert(k.clone(), sorted_json_bounded(val, depth + 1));
             }
             let mut out = Map::new();
             for (k, val) in btree {
@@ -133,12 +138,24 @@ pub fn sorted_json(v: &Value) -> Value {
             }
             Value::Object(out)
         }
-        Value::Array(arr) => Value::Array(arr.iter().map(sorted_json).collect()),
+        Value::Array(arr) => Value::Array(
+            arr.iter()
+                .map(|x| sorted_json_bounded(x, depth + 1))
+                .collect(),
+        ),
         other => other.clone(),
     }
 }
 
-fn write_canonical_value(v: &Value, buf: &mut Vec<u8>) {
+pub fn sorted_json(v: &Value) -> Value {
+    sorted_json_bounded(v, 0)
+}
+
+fn write_canonical_value_bounded(v: &Value, buf: &mut Vec<u8>, depth: usize) {
+    if depth >= MAX_JSON_RECURSION_DEPTH {
+        let _ = serde_json::to_writer(buf, v);
+        return;
+    }
     match v {
         Value::Object(map) => {
             buf.push(b'{');
@@ -150,7 +167,7 @@ fn write_canonical_value(v: &Value, buf: &mut Vec<u8>) {
                 }
                 let _ = serde_json::to_writer(&mut *buf, k);
                 buf.push(b':');
-                write_canonical_value(val, buf);
+                write_canonical_value_bounded(val, buf, depth + 1);
             }
             buf.push(b'}');
         }
@@ -160,7 +177,7 @@ fn write_canonical_value(v: &Value, buf: &mut Vec<u8>) {
                 if i > 0 {
                     buf.push(b',');
                 }
-                write_canonical_value(item, buf);
+                write_canonical_value_bounded(item, buf, depth + 1);
             }
             buf.push(b']');
         }
@@ -172,7 +189,7 @@ fn write_canonical_value(v: &Value, buf: &mut Vec<u8>) {
 
 pub fn dumps_canonical(v: &Value) -> String {
     let mut buf = Vec::with_capacity(128);
-    write_canonical_value(v, &mut buf);
+    write_canonical_value_bounded(v, &mut buf, 0);
     String::from_utf8(buf).unwrap_or_else(|_| v.to_string())
 }
 
@@ -359,6 +376,28 @@ pub fn estimate_part_attachment_tokens(obj: &Map<String, Value>) -> i64 {
         let approx_bytes = (data.len() * 3) / 4;
         return (((approx_bytes / 16_000).max(1) as i64) * 25).clamp(25, 15_000);
     }
+    if let Some(fd) = obj
+        .get("fileData")
+        .or_else(|| obj.get("file_data"))
+        .and_then(|v| v.as_object())
+    {
+        let mtype = fd
+            .get("mimeType")
+            .or_else(|| fd.get("mime_type"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if mtype.contains("pdf") || mtype.starts_with("text/") || mtype.contains("document") {
+            return 1500;
+        }
+        if mtype.starts_with("audio/") {
+            return 500;
+        }
+        if mtype.starts_with("video/") {
+            return 2500;
+        }
+        return 765;
+    }
     if t == "document" || t == "input_file" || t == "file" {
         return 1500;
     }
@@ -367,7 +406,7 @@ pub fn estimate_part_attachment_tokens(obj: &Map<String, Value>) -> i64 {
 
 fn estimate_content_attachment_tokens(content: Option<&Value>) -> i64 {
     let Some(Value::Array(arr)) = content else {
-        return 765;
+        return 0;
     };
     let mut sum = 0i64;
     for part in arr {
@@ -381,22 +420,36 @@ fn estimate_content_attachment_tokens(content: Option<&Value>) -> i64 {
                 || obj.contains_key("image")
                 || obj.contains_key("document")
             {
-                sum += estimate_part_attachment_tokens(obj);
+                sum = sum.saturating_add(estimate_part_attachment_tokens(obj));
             }
         }
     }
-    if sum > 0 { sum } else { 765 }
+    sum
+}
+
+fn count_cache_breakpoints_bounded(v: &Value, depth: usize) -> usize {
+    if depth >= MAX_JSON_RECURSION_DEPTH {
+        return 0;
+    }
+    match v {
+        Value::Object(map) => {
+            let here =
+                usize::from(map.contains_key("cache_control") || map.contains_key("cachePoint"));
+            here + map
+                .values()
+                .map(|val| count_cache_breakpoints_bounded(val, depth + 1))
+                .sum::<usize>()
+        }
+        Value::Array(arr) => arr
+            .iter()
+            .map(|val| count_cache_breakpoints_bounded(val, depth + 1))
+            .sum(),
+        _ => 0,
+    }
 }
 
 fn count_cache_breakpoints(v: &Value) -> usize {
-    match v {
-        Value::Object(map) => {
-            let here = usize::from(map.contains_key("cache_control") || map.contains_key("cachePoint"));
-            here + map.values().map(count_cache_breakpoints).sum::<usize>()
-        }
-        Value::Array(arr) => arr.iter().map(count_cache_breakpoints).sum(),
-        _ => 0,
-    }
+    count_cache_breakpoints_bounded(v, 0)
 }
 
 fn add_seg(
@@ -1440,14 +1493,23 @@ fn parse_openai_responses(body: &Map<String, Value>) -> ParsedRequest {
                             false,
                         );
                     } else if t == "reasoning" {
-                        let sum_v = it
-                            .get("summary")
-                            .cloned()
-                            .unwrap_or_else(|| Value::String(String::new()));
+                        let mut parts_buf = Vec::new();
+                        if let Some(sum_v) = it.get("summary") {
+                            let s = dumps_canonical(sum_v);
+                            if !s.is_empty() && s != "\"\"" && s != "[]" && s != "null" {
+                                parts_buf.push(s);
+                            }
+                        }
+                        if let Some(cnt_v) = it.get("content") {
+                            let s = dumps_canonical(cnt_v);
+                            if !s.is_empty() && s != "\"\"" && s != "[]" && s != "null" {
+                                parts_buf.push(s);
+                            }
+                        }
                         add_seg(
                             &mut segs,
                             "other",
-                            dumps_canonical(&sum_v),
+                            parts_buf.join("\n"),
                             Some("assistant".to_string()),
                             Some("reasoning".to_string()),
                             turn,
@@ -1665,10 +1727,9 @@ fn parse_anthropic(body: &Map<String, Value>) -> ParsedRequest {
                             .map(|tid| call_id_to_name.get(tid).cloned().unwrap_or_else(|| tid.to_string()))
                             .or_else(|| Some(t.to_string()));
                         add_seg(&mut segs, "tool_result", txt, None, resolved_name, turn, opaque);
-                    } else if t == "thinking" || t == "redacted_thinking" {
+                    } else if t == "thinking" {
                         let th = bobj
                             .get("thinking")
-                            .or_else(|| bobj.get("data"))
                             .and_then(|v| v.as_str())
                             .unwrap_or("")
                             .to_string();
@@ -1681,6 +1742,21 @@ fn parse_anthropic(body: &Map<String, Value>) -> ParsedRequest {
                             turn,
                             false,
                         );
+                    } else if t == "redacted_thinking" {
+                        let data_len = bobj
+                            .get("data")
+                            .and_then(|v| v.as_str())
+                            .map(|s| s.len())
+                            .unwrap_or(0);
+                        segs.push(RawSegment {
+                            kind: "other".to_string(),
+                            text: String::new(),
+                            role: Some("assistant".to_string()),
+                            name: Some("redacted_thinking".to_string()),
+                            turn,
+                            opaque: true,
+                            est_tokens: Some(((data_len as i64) / 4).max(1)),
+                        });
                     } else if t == "document" {
                         let src = bobj.get("source").and_then(|v| v.as_object());
                         if let Some(sobj) = src {
@@ -1898,7 +1974,8 @@ fn parse_completions(body: &Map<String, Value>) -> ParsedRequest {
             if !arr.is_empty() && arr.iter().all(|x| x.is_string()) {
                 let joined: Vec<&str> = arr.iter().filter_map(|x| x.as_str()).collect();
                 prompt_str = Some(joined.join("\n"));
-            } else {
+            } else if !arr.is_empty() && arr.iter().all(|x| x.is_i64() || x.is_u64()) {
+                // Pre-tokenized integer token-ID array: array length equals token count.
                 segs.push(RawSegment {
                     kind: "raw_prompt".to_string(),
                     text: String::new(),
@@ -1908,6 +1985,36 @@ fn parse_completions(body: &Map<String, Value>) -> ParsedRequest {
                     opaque: true,
                     est_tokens: Some(arr.len() as i64),
                 });
+            } else if !arr.is_empty() {
+                // Nested/mixed prompt array (e.g. batched token-ID arrays or objects): count actual text/elements.
+                let mut text_parts = Vec::new();
+                let mut int_tokens: i64 = 0;
+                for item in arr {
+                    match item {
+                        Value::String(s) => text_parts.push(s.clone()),
+                        Value::Array(inner)
+                            if !inner.is_empty()
+                                && inner.iter().all(|x| x.is_i64() || x.is_u64()) =>
+                        {
+                            int_tokens = int_tokens.saturating_add(inner.len() as i64);
+                        }
+                        other => text_parts.push(dumps_canonical(other)),
+                    }
+                }
+                if !text_parts.is_empty() {
+                    prompt_str = Some(text_parts.join("\n"));
+                }
+                if int_tokens > 0 {
+                    segs.push(RawSegment {
+                        kind: "raw_prompt".to_string(),
+                        text: String::new(),
+                        role: None,
+                        name: None,
+                        turn: None,
+                        opaque: true,
+                        est_tokens: Some(int_tokens),
+                    });
+                }
             }
         }
         _ => {}

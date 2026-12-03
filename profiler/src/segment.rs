@@ -54,7 +54,7 @@ static BOUNDARY_RE: Lazy<Regex> = Lazy::new(|| {
 
 static SECRET_RE: Lazy<Regex> = Lazy::new(|| {
     Regex::new(
-        r#"(?is)(?:-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----|Bearer\s+[A-Za-z0-9._\-]{16,}|sk-(?:proj-|ant-|svcacct-)?[A-Za-z0-9_\-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{22,}|(?:AKIA|ASIA)[0-9A-Z]{16}|AIza[0-9A-Za-z_\-]{35}|hf_[A-Za-z0-9]{20,}|npm_[A-Za-z0-9]{20,}|pypi-[A-Za-z0-9_\-]{32,}|SG\.[A-Za-z0-9_\-]{16,}\.[A-Za-z0-9_\-]{16,}|xox[baprs]-[0-9A-Za-z\-]{10,}|eyJ[A-Za-z0-9_\-]{16,}\.eyJ[A-Za-z0-9_\-]{16,}\.[A-Za-z0-9_\-]{16,}|(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis(?:s)?|amqp(?:s)?)://[^\s'"<>]+|(?:AccountKey|SharedAccessKey|ApiKey)=[A-Za-z0-9+/=_\-]{20,}|sig=[A-Za-z0-9%+/=_\-]{24,})"#,
+        r#"(?is)(?:-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----|Bearer\s+[A-Za-z0-9._\-]{16,}|Basic\s+[A-Za-z0-9+/=]{12,}|sk-(?:proj-|ant-|svcacct-)?[A-Za-z0-9_\-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{22,}|glpat-[A-Za-z0-9_\-]{20,}|ya29\.[A-Za-z0-9_\-\.]{20,}|(?:AKIA|ASIA)[0-9A-Z]{16}|AIza[0-9A-Za-z_\-]{35}|hf_[A-Za-z0-9]{20,}|npm_[A-Za-z0-9]{20,}|pypi-[A-Za-z0-9_\-]{32,}|SG\.[A-Za-z0-9_\-]{16,}\.[A-Za-z0-9_\-]{16,}|xox[baprs]-[0-9A-Za-z\-]{10,}|eyJ[A-Za-z0-9_\-]{16,}\.eyJ[A-Za-z0-9_\-]{16,}\.[A-Za-z0-9_\-]{16,}|(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis(?:s)?|amqp(?:s)?)://[^\s'"<>]+|(?:AccountKey|SharedAccessKey|ApiKey)=[A-Za-z0-9+/=_\-]{20,}|sig=[A-Za-z0-9%+/=_\-]{24,})"#,
     )
     .unwrap()
 });
@@ -66,11 +66,10 @@ static PII_RE: Lazy<Regex> = Lazy::new(|| {
     .unwrap()
 });
 
-const SECRET_MARKERS: &[&str] = &[
-    "Bearer",
+const SECRET_MARKERS_LOWER: &[&str] = &[
     "bearer",
-    "BEARER",
-    "PRIVATE KEY",
+    "basic ",
+    "private key",
     "sk-",
     "ghp_",
     "gho_",
@@ -78,24 +77,28 @@ const SECRET_MARKERS: &[&str] = &[
     "ghs_",
     "ghr_",
     "github_pat_",
-    "AKIA",
-    "ASIA",
-    "AIza",
+    "glpat-",
+    "ya29.",
+    "akia",
+    "asia",
+    "aiza",
     "hf_",
     "npm_",
     "pypi-",
-    "SG.",
+    "sg.",
     "xox",
-    "eyJ",
+    "eyj",
     "://",
-    "AccountKey=",
     "accountkey=",
-    "SharedAccessKey=",
     "sharedaccesskey=",
-    "ApiKey=",
     "apikey=",
     "sig=",
 ];
+
+fn has_secret_marker_ci(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    SECRET_MARKERS_LOWER.iter().any(|m| lower.contains(m))
+}
 
 #[inline]
 pub fn fast_char_count(s: &str) -> usize {
@@ -138,8 +141,8 @@ pub fn redact_secrets(text: &str) -> String {
     if text.is_empty() {
         return String::new();
     }
-    let (work_slice, orig_chars) = safe_char_prefix(text, MAX_SEGMENT_TEXT_CHARS + 256);
-    let mut redacted = if SECRET_MARKERS.iter().any(|m| work_slice.contains(m)) {
+    let (work_slice, orig_chars) = safe_char_prefix(text, MAX_SEGMENT_TEXT_CHARS + 4096);
+    let mut redacted = if has_secret_marker_ci(work_slice) {
         SECRET_RE
             .replace_all(work_slice, "***REDACTED***")
             .into_owned()
@@ -152,7 +155,30 @@ pub fn redact_secrets(text: &str) -> String {
     if let Ok(custom_pat) = std::env::var("TOKPROF_REDACT_PATTERN") {
         let trimmed = custom_pat.trim();
         if !trimmed.is_empty() {
-            if let Ok(rx) = Regex::new(trimmed) {
+            static CUSTOM_REDACT_CACHE: std::sync::OnceLock<
+                std::sync::Mutex<Option<(String, Regex)>>,
+            > = std::sync::OnceLock::new();
+            let cache = CUSTOM_REDACT_CACHE.get_or_init(|| std::sync::Mutex::new(None));
+            let compiled = if let Ok(mut guard) = cache.lock() {
+                if let Some((ref pat, ref rx)) = *guard {
+                    if pat == trimmed {
+                        Some(rx.clone())
+                    } else if let Ok(new_rx) = Regex::new(trimmed) {
+                        *guard = Some((trimmed.to_string(), new_rx.clone()));
+                        Some(new_rx)
+                    } else {
+                        None
+                    }
+                } else if let Ok(new_rx) = Regex::new(trimmed) {
+                    *guard = Some((trimmed.to_string(), new_rx.clone()));
+                    Some(new_rx)
+                } else {
+                    None
+                }
+            } else {
+                Regex::new(trimmed).ok()
+            };
+            if let Some(rx) = compiled {
                 redacted = rx.replace_all(&redacted, "***REDACTED***").into_owned();
             }
         }
@@ -167,6 +193,15 @@ pub fn redact_secrets(text: &str) -> String {
     } else {
         redacted
     }
+}
+
+pub fn redact_secrets_short(text: &str) -> String {
+    if text.is_empty() || !has_secret_marker_ci(text) {
+        return text.to_string();
+    }
+    SECRET_RE
+        .replace_all(text, "***REDACTED***")
+        .into_owned()
 }
 
 pub fn format_with_commas(mut n: usize) -> String {
@@ -264,20 +299,20 @@ pub fn split_sections(text: &str, min_chars: usize) -> Vec<(Option<String>, Stri
     if let Some((f_off, _)) = fence_start {
         fenced_ranges.push((f_off, text.len()));
     }
-    let in_fence = |pos: usize| -> bool {
-        fenced_ranges
-            .iter()
-            .any(|&(fs, fe)| pos >= fs && pos < fe)
-    };
+    let mut fence_cursor = 0usize;
 
     let mut starts = Vec::new();
     let mut names = Vec::new();
     for caps in BOUNDARY_RE.captures_iter(text) {
         if let Some(m) = caps.get(0) {
-            if in_fence(m.start()) {
+            let pos = m.start();
+            while fence_cursor < fenced_ranges.len() && fenced_ranges[fence_cursor].1 <= pos {
+                fence_cursor += 1;
+            }
+            if fence_cursor < fenced_ranges.len() && pos >= fenced_ranges[fence_cursor].0 {
                 continue;
             }
-            starts.push(m.start());
+            starts.push(pos);
             let nm = caps
                 .name("h")
                 .or_else(|| caps.name("t"))
@@ -450,12 +485,13 @@ pub fn build_segments(
                 } else {
                     None
                 };
+                let safe_name = name.map(|n| redact_secrets_short(&n));
                 out.push(Segment {
                     kind: p.kind.clone(),
                     tokens,
                     chars,
                     hash,
-                    name,
+                    name: safe_name,
                     role: p.role.clone(),
                     turn: p.turn,
                     method: counter.method.clone(),
@@ -512,14 +548,16 @@ pub fn build_record(args: BuildRecordArgs<'_>) -> CallRecord {
         true,
         Some(inc_text),
     );
-    let est: i64 = segments.iter().map(|s| s.tokens).sum();
+    let est: i64 = segments
+        .iter()
+        .fold(0i64, |acc, s| acc.saturating_add(s.tokens.max(0)));
     let usage = args
         .response
         .filter(|r| r.has_usage)
         .map(|r| r.usage.sanitized())
         .unwrap_or_default();
-    let reported = usage.input_total;
-    let residual = reported.map(|rep| rep - est);
+    let reported = usage.input_total.filter(|&v| v > 0 || est == 0);
+    let residual = reported.map(|rep| rep.saturating_sub(est));
 
     let sys_raw: Vec<&str> = args
         .parsed
@@ -632,5 +670,7 @@ pub fn build_record(args: BuildRecordArgs<'_>) -> CallRecord {
         error: args
             .error
             .or_else(|| args.response.and_then(|r| r.error.clone())),
+        pid: None,
+        comm: None,
     }
 }

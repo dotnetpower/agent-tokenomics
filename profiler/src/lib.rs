@@ -1,3 +1,4 @@
+pub mod hardening;
 pub mod analyze;
 pub mod appinsights;
 pub mod cli;
@@ -316,9 +317,9 @@ mod tests {
         let csv_out = report::render_csv(std::slice::from_ref(&rec), 5.0, None);
         assert!(!csv_out.contains('\0'));
         let header_line = csv_out.lines().next().unwrap();
-        assert_eq!(header_line.split(',').count(), 34);
+        assert_eq!(header_line.split(',').count(), report::CSV_COLUMNS.len());
         let session_line = csv_out.lines().nth(1).unwrap();
-        assert_eq!(session_line.split(',').count(), 34);
+        assert_eq!(session_line.split(',').count(), report::CSV_COLUMNS.len());
         let html_out = report::render_html(std::slice::from_ref(&rec), 5.0, None, "Test", None);
         assert!(html_out.contains("<!DOCTYPE html>") && html_out.contains("Per-Turn Breakdown"));
         let pretty_out = report::render_pretty(std::slice::from_ref(&rec), 5.0, false, None, false, None);

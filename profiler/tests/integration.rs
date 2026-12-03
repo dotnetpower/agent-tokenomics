@@ -1456,3 +1456,667 @@ fn test_20_rounds_enhancements_end_to_end() {
     let _ = fs::remove_dir_all(&tmp);
 }
 
+#[test]
+fn test_tokprof_deep_audit_hardening_invariants() {
+    use tokprof::analyze::{
+        bootstrap_diff, estimate_cost, median_i64, paired_bootstrap_diff, summarize,
+    };
+    use tokprof::appinsights::build_app_insights_kql_ext;
+    use tokprof::gateway::parse_content_length;
+    use tokprof::model::{CallRecord, Usage};
+    use tokprof::parse_request::{parse_request, sorted_json};
+    use tokprof::parse_response::{usage_anthropic, SSEParser};
+    use tokprof::report::csv_quote;
+    use tokprof::store::atomic_write_0600;
+
+    // TP-063: reject conflicting comma-separated Content-Length values
+    assert_eq!(parse_content_length(Some("42")), Some(42));
+    assert_eq!(parse_content_length(Some("42, 42")), Some(42));
+    assert_eq!(parse_content_length(Some("42, 99")), None);
+
+    // TP-047: overflow-safe even median
+    assert_eq!(median_i64(&[i64::MAX - 2, i64::MAX]), i64::MAX - 1);
+
+    // TP-054 / TP-055: unbiased bootstrap CI interpolation
+    let (pt, lo, hi) = bootstrap_diff(&[10.0, 12.0, 14.0], &[20.0, 22.0, 24.0], 200, 7).unwrap();
+    assert!((pt - 10.0).abs() < 1e-6);
+    assert!(lo <= pt && pt <= hi);
+    let (ppt, plo, phi) =
+        paired_bootstrap_diff(&[(10.0, 15.0), (12.0, 17.0), (14.0, 19.0)], 200, 7).unwrap();
+    assert!((ppt - 5.0).abs() < 1e-6);
+    assert!((plo - 5.0).abs() < 1e-6 && (phi - 5.0).abs() < 1e-6);
+
+    // TP-035: Anthropic usage keeps cached/cache_write even without base input_tokens
+    let mut u = Usage::default();
+    let m = json!({"cache_read_input_tokens": 1200, "cache_creation_input_tokens": 300, "output_tokens": 40})
+        .as_object()
+        .unwrap()
+        .clone();
+    usage_anthropic(&m, &mut u);
+    assert_eq!(u.cached, Some(1200));
+    assert_eq!(u.cache_write, Some(300));
+    assert_eq!(u.output, Some(40));
+
+    // TP-029 / TP-030: SSE leading whitespace & multi-line data join
+    let mut sp = SSEParser::new("openai_chat");
+    sp.feed_text(" data: {\"choices\":[{\"delta\":\n data: {\"content\":\"hello\"}}]}\n");
+    let pr = sp.finish();
+    assert_eq!(pr.text, "hello");
+
+    // TP-023: Completions array with objects does not treat array length as token count
+    let comp_body = json!({"model": "gpt-4o", "prompt": [{"text": "a long structured prompt payload here"}]});
+    let parsed_comp = parse_request("completions", &comp_body).unwrap();
+    assert!(parsed_comp.segments.iter().all(|s| s.est_tokens != Some(1)));
+
+    // TP-021: Gemini fileData PDF gets document estimate (1500), not image 765
+    let gem_body = json!({
+        "contents": [{"role": "user", "parts": [{"fileData": {"mimeType": "application/pdf", "fileUri": "gs://b/doc.pdf"}}]}]
+    });
+    let parsed_gem = parse_request("gemini", &gem_body).unwrap();
+    assert!(parsed_gem.segments.iter().any(|s| s.est_tokens == Some(1500)));
+
+    // TP-025: deeply nested JSON does not stack-overflow sorted_json
+    let mut nested = json!({"a": 1});
+    for _ in 0..120 {
+        nested = json!({"k": nested});
+    }
+    let _ = sorted_json(&nested);
+
+    // TP-051 / TP-053: output_total includes output_est & incomplete price entry reported missing
+    let mut rec: CallRecord = serde_json::from_value(json!({
+        "v": 1, "ts": 1000.0, "model": "partial-model", "est_input": 100, "output_est": 25,
+        "segments": [{"kind": "user_prompt", "tokens": 100, "chars": 400, "hash": "h1"}]
+    }))
+    .unwrap();
+    rec.usage.clear();
+    let sum = summarize(&[rec.clone()], 5.0);
+    assert_eq!(sum.output_total, 25);
+    let mut incomplete_prices = serde_json::Map::new();
+    incomplete_prices.insert("partial-model".to_string(), json!({"input": 1.0})); // missing output
+    let cost = estimate_cost(&[rec], &incomplete_prices);
+    assert_eq!(cost.total, 0.0);
+    assert!(cost.models_without_price.contains(&"partial-model".to_string()));
+
+    // TP-085 / TP-086 / TP-087: KQL escaping, strict duration, newest-N limit
+    let kql = build_app_insights_kql_ext("1h2d", Some("id'\\evil\n"), None, None, Some(50));
+    assert!(kql.contains("ago(24h)"), "invalid duration must fall back to 24h: {kql}");
+    assert!(kql.contains("id\\'\\\\evil"), "KQL literal must escape quote/backslash: {kql}");
+    assert!(kql.contains("top 50 by TimeGenerated desc"), "limit must keep newest rows: {kql}");
+
+    // TP-097: CSV formula injection with leading whitespace
+    let quoted = csv_quote("  =cmd|' /C calc'!A0");
+    assert!(quoted.starts_with("\"'") || quoted.starts_with('\''), "expected formula prefix, got: {quoted}");
+
+    // TP-077: atomic_write_0600 rejects symlink destination on Unix
+    #[cfg(unix)]
+    {
+        let tmp = std::env::temp_dir().join(format!("tokprof-sym-{}", std::process::id()));
+        let _ = fs::create_dir_all(&tmp);
+        let real = tmp.join("real.txt");
+        let link = tmp.join("link.txt");
+        let _ = fs::remove_file(&link);
+        fs::write(&real, "orig").unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        assert!(atomic_write_0600(link.to_str().unwrap(), "evil").is_err());
+        let _ = fs::remove_dir_all(&tmp);
+    }
+}
+
+#[test]
+fn test_tokprof_redteam24_fortress_guards() {
+    use tokprof::gateway::{decode_content_encoding, Gateway, GatewayServer, Route};
+    use tokprof::hardening::{
+        crc32_ieee, is_blocked_metadata_host, is_valid_hostname,
+    };
+    use tokprof::parse_response::{extract_eventstream_objects_bytes, SSEParser};
+    use tokprof::report::render_html;
+    use tokprof::segment::redact_secrets;
+    use tokprof::upstream::{connect_via_proxy, ProxyInfo};
+
+    // RT-TP-01 & RT-TP-02: Pre-auth 403 on /__tokprof/ingest and /v1/traces when token is set
+    let gw = Gateway::new(
+        vec![Route::from_urls("/o/v1", "http://169.254.169.254/v1")],
+        Arc::new(|_| {}),
+        vec![0u8; 16],
+        HashMap::new(),
+        Some("rt24".to_string()),
+        HashSet::new(),
+        false,
+        Some("rt-secret-999".to_string()),
+        None,
+        false,
+    );
+    let mut srv = GatewayServer::start(gw).expect("start rt24 gateway");
+    let port = srv.port;
+
+    // Unauthenticated /v1/traces must return 403
+    {
+        let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let req = "POST /v1/traces HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}";
+        s.write_all(req.as_bytes()).unwrap();
+        let mut resp = String::new();
+        s.read_to_string(&mut resp).unwrap();
+        assert!(resp.starts_with("HTTP/1.1 403"), "unauth /v1/traces must be 403: {resp}");
+    }
+
+    // Authenticated /v1/traces must return 200
+    {
+        let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let req = "POST /v1/traces HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Tokprof-Token: rt-secret-999\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}";
+        s.write_all(req.as_bytes()).unwrap();
+        let mut resp = String::new();
+        s.read_to_string(&mut resp).unwrap();
+        assert!(resp.starts_with("HTTP/1.1 200"), "auth /v1/traces must be 200: {resp}");
+    }
+
+    // RT-TP-03: Conflicting Transfer-Encoding + Content-Length rejected on ingest
+    {
+        let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let req = "POST /__tokprof/ingest HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Tokprof-Token: rt-secret-999\r\nTransfer-Encoding: chunked\r\nContent-Length: 5\r\nConnection: close\r\n\r\n0\r\n\r\n";
+        s.write_all(req.as_bytes()).unwrap();
+        let mut resp = String::new();
+        let _ = s.read_to_string(&mut resp);
+        assert!(!resp.starts_with("HTTP/1.1 204"), "TE+CL smuggling must not return 204: {resp}");
+    }
+
+    // RT-TP-22: Cloud IMDS SSRF blocked via /o/v1 -> 169.254.169.254
+    {
+        let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let req = "GET /o/v1/latest/meta-data HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n";
+        s.write_all(req.as_bytes()).unwrap();
+        let mut resp = String::new();
+        s.read_to_string(&mut resp).unwrap();
+        assert!(resp.starts_with("HTTP/1.1 502"), "IMDS SSRF must return 502: {resp}");
+        assert!(resp.contains("metadata host"), "expected IMDS rejection message: {resp}");
+    }
+    srv.stop();
+
+    // RT-TP-04: HTTP proxy CONNECT CRLF injection blocked
+    let proxy = ProxyInfo {
+        host: "127.0.0.1".to_string(),
+        port: 9,
+        auth: Some("Basic abc\r\nX-Injected: 1".to_string()),
+    };
+    let crlf_err = connect_via_proxy(&proxy, "api.openai.com", 443, std::time::Duration::from_millis(50));
+    assert!(crlf_err.is_err());
+    assert_eq!(crlf_err.unwrap_err().kind(), std::io::ErrorKind::InvalidInput);
+
+    // RT-TP-05 & RT-TP-22: hostname & IMDS validators
+    assert!(!is_valid_hostname("evil.com@foo.openai.azure.com"));
+    assert!(!is_valid_hostname("foo.openai.azure.com:8443"));
+    assert!(is_valid_hostname("my-res.openai.azure.com"));
+    assert!(is_blocked_metadata_host("169.254.169.254"));
+    assert!(is_blocked_metadata_host("metadata.google.internal"));
+
+    // RT-TP-08: stacked Content-Encoding layer cap does not hang/panic
+    let plain = decode_content_encoding(b"hello", Some("gzip, gzip, gzip, gzip, gzip"));
+    assert_eq!(plain, b"hello");
+
+    // RT-TP-11: case-insensitive secret marker + new secret patterns
+    assert!(redact_secrets("bEaReR AbCdEfGhIjKlMnOpQrStUvWx").contains("***REDACTED***"));
+    assert!(redact_secrets("token=glpat-1234567890abcdefghij").contains("***REDACTED***"));
+    assert!(redact_secrets("auth: Basic dXNlcjpwYXNzd29yZA==").contains("***REDACTED***"));
+
+    // RT-TP-13: HTML dossier includes strict CSP sandbox header
+    let html = render_html(&[], 5.0, None, "RT24 Report", None);
+    assert!(html.contains("Content-Security-Policy"));
+    assert!(html.contains("default-src 'none'"));
+
+    // RT-TP-15: Bedrock EventStream CRC32 accepts valid frame & rejects corrupted CRC
+    let payload = br#"{"contentBlockDelta":{"delta":{"text":"ok"}}}"#;
+    let total_len = (16 + payload.len()) as u32;
+    let mut frame = Vec::new();
+    frame.extend_from_slice(&total_len.to_be_bytes());
+    frame.extend_from_slice(&0u32.to_be_bytes());
+    let pcrc = crc32_ieee(&frame[0..8]);
+    frame.extend_from_slice(&pcrc.to_be_bytes());
+    frame.extend_from_slice(payload);
+    let mcrc = crc32_ieee(&frame);
+    frame.extend_from_slice(&mcrc.to_be_bytes());
+    let valid_objs = extract_eventstream_objects_bytes(&frame);
+    assert_eq!(valid_objs.len(), 1);
+    let mut bad_frame = frame.clone();
+    let last = bad_frame.len() - 1;
+    bad_frame[last] ^= 0xFF; // corrupt message CRC
+    let bad_objs = extract_eventstream_objects_bytes(&bad_frame);
+    assert!(bad_objs.is_empty(), "corrupted Bedrock CRC must be rejected");
+
+    // RT-TP-17: SSEParser marks truncated=true on oversized unterminated buffer
+    let mut sp = SSEParser::new("openai_chat");
+    let huge = vec![b'a'; 17 * 1024 * 1024];
+    sp.feed(&huge);
+    assert!(sp.finish().truncated);
+}
+
+#[test]
+fn test_tokprof_wave2_deep_hardening() {
+    use std::net::IpAddr;
+    use tokprof::analyze::{compare_with_prices, rec_input, rec_output};
+    use tokprof::cli::run_cli;
+    use tokprof::gateway::{Gateway, GatewayServer};
+    use tokprof::hardening::is_blocked_metadata_ip;
+    use tokprof::mitm::build_command;
+    use tokprof::model::CallRecord;
+    use tokprof::parse_request::parse_request;
+    use tokprof::parse_response::parse_response_json;
+    use tokprof::report::{render_csv, CSV_COLUMNS};
+    use tokprof::segment::redact_secrets_short;
+    use tokprof::upstream::connect_tcp_timeout;
+
+    // RT-TP-25: IPv4-mapped IPv6 IMDS and link-local IP blocking
+    let v4_mapped: IpAddr = "::ffff:169.254.169.254".parse().unwrap();
+    assert!(is_blocked_metadata_ip(v4_mapped));
+    let fe80: IpAddr = "fe80::1".parse().unwrap();
+    assert!(is_blocked_metadata_ip(fe80));
+    let err = connect_tcp_timeout(
+        "::ffff:169.254.169.254",
+        80,
+        std::time::Duration::from_millis(50),
+    );
+    assert!(err.is_err());
+    assert_eq!(err.unwrap_err().kind(), std::io::ErrorKind::PermissionDenied);
+
+    // RT-TP-26: Conflicting duplicate Host headers return 400 Bad Request
+    let gw = Gateway::new(
+        Vec::new(),
+        Arc::new(|_| {}),
+        vec![0u8; 16],
+        HashMap::new(),
+        Some("w2".to_string()),
+        HashSet::new(),
+        false,
+        None,
+        None,
+        false,
+    );
+    let mut srv = GatewayServer::start(gw).expect("start w2 gateway");
+    {
+        let mut s = TcpStream::connect(("127.0.0.1", srv.port)).unwrap();
+        let req = "GET /__tokprof/health HTTP/1.1\r\nHost: a.example\r\nHost: b.example\r\nConnection: close\r\n\r\n";
+        s.write_all(req.as_bytes()).unwrap();
+        let mut resp = String::new();
+        s.read_to_string(&mut resp).unwrap();
+        assert!(
+            resp.starts_with("HTTP/1.1 400"),
+            "conflicting duplicate Host must return 400: {resp}"
+        );
+    }
+    srv.stop();
+
+    // RT-TP-27: mitm::build_command does NOT leak token onto CLI argv
+    let cmd = build_command(
+        std::path::Path::new("/usr/bin/mitmdump"),
+        "regular@8080",
+        9999,
+        "super-secret-mitm-token",
+        &[],
+    );
+    assert!(
+        !cmd.iter().any(|a| a.contains("super-secret-mitm-token")),
+        "mitm argv must not contain auth token: {cmd:?}"
+    );
+
+    // RT-TP-28 & RT-TP-32: tokprof clean preserves non-tokprof files & unknown --flag rejected
+    let tmp = std::env::temp_dir().join(format!("tokprof-w2-clean-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).unwrap();
+    let user_file = tmp.join("my_important_notes.jsonl");
+    fs::write(&user_file, "{\"hello\":\"world\"}\n").unwrap();
+    let tok_file1 = tmp.join("tokprof-old-1.jsonl");
+    let tok_file2 = tmp.join("tokprof-old-2.jsonl");
+    fs::write(&tok_file1, "{\"segments\":[]}\n").unwrap();
+    fs::write(&tok_file2, "{\"segments\":[]}\n").unwrap();
+    let rc_clean = run_cli(&[
+        "clean".to_string(),
+        tmp.to_string_lossy().into_owned(),
+        "--keep".to_string(),
+        "0".to_string(),
+    ]);
+    assert_eq!(rc_clean, 0);
+    assert!(user_file.exists(), "non-tokprof user file must NOT be deleted by clean");
+    assert!(!tok_file1.exists() && !tok_file2.exists());
+    let _ = fs::remove_dir_all(&tmp);
+
+    let rc_bad_flag = run_cli(&["report".to_string(), "--nonexistent-xyz-flag".to_string()]);
+    assert_ne!(rc_bad_flag, 0, "unknown --flag must return non-zero exit code");
+
+    // RT-TP-30: Responses output_text fallback, nested response.error, float usage, custom compare prices
+    let resp_ot = parse_response_json(
+        "openai_responses",
+        &json!({"output_text": "direct output_text ok", "usage": {"input_tokens": 10, "output_tokens": 4}}),
+    );
+    assert_eq!(resp_ot.text, "direct output_text ok");
+    let resp_failed = parse_response_json(
+        "openai_responses",
+        &json!({"type": "response.failed", "response": {"status": "failed", "error": {"code": "rate_limit_exceeded"}}}),
+    );
+    assert_eq!(resp_failed.error.as_deref(), Some("rate_limit_exceeded"));
+
+    let float_rec: CallRecord = serde_json::from_value(json!({
+        "v": 1, "ts": 100.0, "model": "custom-m", "est_input": 10,
+        "usage": {"input_total": 120.0, "output": 30.0},
+        "segments": [{"kind": "user_prompt", "tokens": 10, "chars": 40, "hash": "h"}]
+    }))
+    .unwrap();
+    assert_eq!(rec_input(&float_rec), 120);
+    assert_eq!(rec_output(&float_rec), 30);
+    let mut custom_prices = serde_json::Map::new();
+    custom_prices.insert("custom-m".to_string(), json!({"input": 100.0, "output": 200.0}));
+    let cmp = compare_with_prices(
+        std::slice::from_ref(&float_rec),
+        std::slice::from_ref(&float_rec),
+        5.0,
+        Some(&custom_prices),
+    );
+    assert!(cmp["cost_usd_est"]["before"].as_f64().unwrap() > 0.0);
+
+    // RT-TP-31: Segment metadata redaction & Anthropic redacted_thinking separation
+    assert!(redact_secrets_short("tool_sk-ant-123456789012345678901234").contains("***REDACTED***"));
+    let anth = parse_request(
+        "anthropic",
+        &json!({
+            "model": "claude-sonnet-4",
+            "messages": [{"role": "assistant", "content": [{"type": "redacted_thinking", "data": "opaque_secret_blob"}]}]
+        }),
+    )
+    .unwrap();
+    let rt_seg = anth.segments.iter().find(|s| s.name.as_deref() == Some("redacted_thinking"));
+    assert!(rt_seg.is_some());
+    assert!(rt_seg.unwrap().opaque && rt_seg.unwrap().text.is_empty());
+
+    // RT-TP-36: CSV includes cache_write_tokens and reasoning_tokens columns
+    assert!(CSV_COLUMNS.contains(&"cache_write_tokens"));
+    assert!(CSV_COLUMNS.contains(&"reasoning_tokens"));
+    let csv = render_csv(&[float_rec], 5.0, None);
+    let header_cols = csv.lines().next().unwrap().split(',').count();
+    for line in csv.lines().skip(1) {
+        if !line.is_empty() {
+            assert_eq!(line.split(',').count(), header_cols, "CSV column count mismatch on line: {line}");
+        }
+    }
+}
+
+#[test]
+fn test_tokprof_wave3_redteam60_fortress() {
+    use tokprof::analyze::builtin_prices;
+    use tokprof::appinsights::{parse_app_insights_payload, IngestOptions};
+    use tokprof::gateway::{Gateway, GatewayServer};
+    use tokprof::model::Usage;
+    use tokprof::parse_request::parse_request;
+    use tokprof::parse_response::{parse_response_json, usage_anthropic, SSEParser};
+    use tokprof::report::render_html;
+    use tokprof::runner::discover_env_endpoints;
+    use tokprof::segment::{redact_secrets, split_sections, MAX_SEGMENT_TEXT_CHARS};
+    use tokprof::session::health;
+
+    // RT-TP-39: HTML dossier uses cryptographic CSP nonce (no 'unsafe-inline' in script-src)
+    let html1 = render_html(&[], 5.0, None, "W3 CSP Test", None);
+    let html2 = render_html(&[], 5.0, None, "W3 CSP Test", None);
+    assert!(html1.contains("script-src 'nonce-"));
+    assert!(!html1.contains("script-src 'unsafe-inline'"));
+    assert!(html1.contains("<script nonce=\""));
+    assert_ne!(html1, html2, "each report must generate a fresh random CSP nonce");
+
+    // RT-TP-40: Long PEM private key crossing MAX_SEGMENT_TEXT_CHARS boundary is fully redacted
+    let pad = "a".repeat(MAX_SEGMENT_TEXT_CHARS - 20);
+    let pem = format!("{pad}-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSj\n-----END PRIVATE KEY-----tail");
+    let red = redact_secrets(&pem);
+    assert!(red.contains("***REDACTED***"));
+    assert!(!red.contains("MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSj"));
+
+    // RT-TP-41: /__tokprof/health returns service="tokprof" and live pid
+    let gw = Gateway::new(
+        Vec::new(),
+        Arc::new(|_| {}),
+        vec![0u8; 16],
+        HashMap::new(),
+        Some("w3".to_string()),
+        HashSet::new(),
+        false,
+        None,
+        None,
+        false,
+    );
+    let mut srv = GatewayServer::start(gw).expect("start w3 gateway");
+    let h = health(srv.port).expect("health json");
+    assert_eq!(h.get("service").and_then(|v| v.as_str()), Some("tokprof"));
+    assert_eq!(h.get("pid").and_then(|v| v.as_u64()), Some(u64::from(std::process::id())));
+    srv.stop();
+
+    // RT-TP-44: Text-only array content does not fabricate a 765-token attachment
+    let text_only = json!({
+        "model": "gpt-4o",
+        "messages": [{"role": "user", "content": [{"type": "text", "text": "just text"}]}]
+    });
+    let parsed_txt = parse_request("openai_chat", &text_only).unwrap();
+    assert!(parsed_txt.segments.iter().all(|s| s.kind != "attachment"));
+
+    // RT-TP-45: apply_extra does not duplicate completion text when choices[].text and token.text coexist
+    let comp = parse_response_json(
+        "completions",
+        &json!({"choices": [{"text": "hello"}], "token": {"text": "hello"}}),
+    );
+    assert_eq!(comp.text, "hello");
+
+    // RT-TP-46: Anthropic cache_creation 5m/1h TTL fallback
+    let mut u = Usage::default();
+    let am = json!({
+        "input_tokens": 100,
+        "cache_creation": {"ephemeral_5m_input_tokens": 200, "ephemeral_1h_input_tokens": 300},
+        "output_tokens": 20
+    })
+    .as_object()
+    .unwrap()
+    .clone();
+    usage_anthropic(&am, &mut u);
+    assert_eq!(u.cache_write, Some(500));
+    assert_eq!(u.input_total, Some(600));
+
+    // RT-TP-47: 2026 models present in builtin_prices
+    let bp = builtin_prices();
+    assert!(bp.contains_key("claude-sonnet-4-5"));
+    assert!(bp.contains_key("claude-opus-4-5"));
+    assert!(bp.contains_key("gpt-5.2"));
+
+    // RT-TP-49: discover_env_endpoints allows '@' in path/query & uppercase scheme, blocks '@' in authority
+    let mut env_map = std::collections::BTreeMap::new();
+    env_map.insert("MY_LLM_BASE_URL".to_string(), "HTTPS://llm.corp.internal/v1/user@org".to_string());
+    env_map.insert("BAD_LLM_BASE_URL".to_string(), "https://user:pass@llm.corp.internal/v1".to_string());
+    let disc = discover_env_endpoints(&env_map);
+    assert!(disc.iter().any(|(k, _)| k == "MY_LLM_BASE_URL"));
+    assert!(!disc.iter().any(|(k, _)| k == "BAD_LLM_BASE_URL"));
+
+    // RT-TP-53: CR-only SSE boundary (\r\r) splits events cleanly
+    let mut sp = SSEParser::new("openai_chat");
+    sp.feed(b"data: {\"choices\":[{\"delta\":{\"content\":\"A\"}}]}\r\rdata: {\"choices\":[{\"delta\":{\"content\":\"B\"}}]}\r\r");
+    assert_eq!(sp.finish().text, "AB");
+
+    // RT-TP-54: O(M+F) fence_cursor skips headings inside code fences
+    let md_sys = format!(
+        "# Real Heading\n{}\n```md\n# Fake Heading In Fence\n{}\n```\n# Second Heading\n{}",
+        "x".repeat(400),
+        "y".repeat(400),
+        "z".repeat(400)
+    );
+    let secs = split_sections(&md_sys, 100);
+    assert!(secs.iter().all(|(nm, _)| nm.as_deref() != Some("Fake Heading In Fence")));
+
+    // RT-TP-55: Incomplete [TOKPROF_CHUNK] assembly increments stats.incomplete_chunks
+    let incomplete_log = "[TOKPROF_CHUNK] {\"id\":\"inc1\",\"seq\":0,\"total\":2,\"data\":\"AAAA\"}\n";
+    let (_, st) = parse_app_insights_payload(incomplete_log, &IngestOptions::default()).unwrap();
+    assert_eq!(st.incomplete_chunks, 1);
+}
+
+#[test]
+fn test_live_capture_zero_usage_proc_origin_and_wrapper_dedup() {
+    use tokprof::analyze::{rec_input, summarize};
+    use tokprof::counting::get_counter;
+    use tokprof::detect::Detector;
+    use tokprof::gateway::Gateway;
+    use tokprof::parse_request::parse_request;
+    use tokprof::parse_response::SSEParser;
+    use tokprof::segment::{build_record, BuildRecordArgs};
+
+    // 1) Zero-usage SSE placeholder chunks must not overwrite real usage or cause negative Unattributed.
+    let mut sp = SSEParser::new("openai_chat");
+    sp.feed(
+        b"data: {\"choices\":[{\"delta\":{\"content\":\"Hi\"}}],\"usage\":{\"prompt_tokens\":0,\"completion_tokens\":0}}\n\n\
+          data: {\"choices\":[],\"usage\":{\"prompt_tokens\":1200,\"completion_tokens\":40}}\n\n\
+          data: {\"choices\":[],\"usage\":{\"prompt_tokens\":0,\"completion_tokens\":0}}\n\n\
+          data: [DONE]\n\n",
+    );
+    let parsed_resp = sp.finish();
+    assert!(parsed_resp.has_usage);
+    assert_eq!(parsed_resp.usage.input_total, Some(1200));
+    assert_eq!(parsed_resp.usage.output, Some(40));
+
+    // Zero-only SSE stream must leave has_usage=false and fall back to est_input without negative residual.
+    let mut sp_zero = SSEParser::new("openai_chat");
+    sp_zero.feed(
+        b"data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}],\"usage\":{\"prompt_tokens\":0,\"completion_tokens\":0}}\n\n\
+          data: [DONE]\n\n",
+    );
+    let resp_zero = sp_zero.finish();
+    assert!(!resp_zero.has_usage);
+
+    let req = json!({
+        "model": "gpt-4o",
+        "messages": [
+            {"role": "system", "content": "You are a concise assistant."},
+            {"role": "user", "content": "Summarize the resource groups."}
+        ]
+    });
+    let parsed_req = parse_request("openai_chat", &req).unwrap();
+    let counter = get_counter(Some("gpt-4o"), false);
+    let rec = build_record(BuildRecordArgs {
+        parsed: &parsed_req,
+        response: Some(&resp_zero),
+        counter: &counter,
+        salt: b"test-salt",
+        components: None,
+        endpoint: "/chat/completions",
+        status: Some(200),
+        latency_ms: Some(100),
+        ttfb_ms: Some(50),
+        run: None,
+        error: None,
+        ts: Some(1_700_000_000.0),
+        include_text: Some(true),
+    });
+    assert!(rec.est_input > 0);
+    assert_eq!(rec.residual, None);
+    assert_eq!(rec_input(&rec), rec.est_input);
+    let sum = summarize(&[rec], 5.0);
+    assert_eq!(sum.input_total, sum.call_details[0].input_total);
+    assert!(sum.by_kind.get("residual").copied().unwrap_or(0) >= 0);
+
+    // 2) Loopback app wrapper endpoint with prompt + usage (no model/choices) is rejected to avoid double-counting,
+    //    while real local completions with model or choices remain accepted.
+    let det = Detector::default();
+    let wrapper_req = json!({"prompt": "list resources"});
+    let mut v_wrap = det.inspect("POST", "127.0.0.1", 8010, "/chat/question-form", Some(&wrapper_req));
+    assert!(v_wrap.candidate && !v_wrap.llm);
+    let wrap_resp = r#"{"answer":"ok","usage":{"prompt_tokens":2236,"completion_tokens":123}}"#;
+    assert!(det.confirm(&mut v_wrap, "127.0.0.1", 8010, "/chat/question-form", wrap_resp, false).is_none());
+
+    let mut v_real = det.inspect("POST", "127.0.0.1", 8000, "/v1/completions", Some(&json!({"model":"llama3","prompt":"hi"})));
+    assert!(v_real.llm || det.confirm(&mut v_real, "127.0.0.1", 8000, "/v1/completions", r#"{"choices":[{"text":"hello"}],"usage":{"prompt_tokens":10,"completion_tokens":2}}"#, false).is_some());
+
+    // 3) eBPF ingest_message preserves pid and comm into CallRecord and CallDetail.
+    let captured: std::sync::Arc<std::sync::Mutex<Vec<tokprof::model::CallRecord>>> =
+        std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let cap_clone = captured.clone();
+    let gw = Gateway::new(
+        Vec::new(),
+        std::sync::Arc::new(move |r| {
+            cap_clone.lock().unwrap().push(r);
+        }),
+        b"test-salt".to_vec(),
+        std::collections::HashMap::new(),
+        None,
+        std::collections::HashSet::new(),
+        false,
+        None,
+        None,
+        false,
+    );
+    gw.ingest_message(&json!({
+        "source": "ebpf",
+        "pid": 829378,
+        "comm": "fdai-operator-s",
+        "host": "oai.openai.azure.com",
+        "port": 443,
+        "path": "/openai/deployments/gpt-4o/chat/completions",
+        "request": req.to_string(),
+        "response": r#"{"choices":[{"message":{"content":"done"}}],"usage":{"prompt_tokens":25,"completion_tokens":3}}"#,
+        "sse": false,
+        "status": 200,
+        "latency_ms": 120.0,
+        "ttfb_ms": 90.0
+    }));
+    let recs = captured.lock().unwrap().clone();
+    assert_eq!(recs.len(), 1);
+    assert_eq!(recs[0].pid, Some(829378));
+    assert_eq!(recs[0].comm.as_deref(), Some("fdai-operator-s"));
+    let s2 = summarize(&recs, 5.0);
+    assert_eq!(s2.call_details[0].pid, Some(829378));
+    assert_eq!(s2.call_details[0].comm.as_deref(), Some("fdai-operator-s"));
+
+    // 4) HTML report renders full Per-Turn prompt/response without ellipsis truncation and uses CSP-safe listeners.
+    let long_user = format!(
+        "<operator_question>Summary please</operator_question>\nComplete Observed Catalog Snapshot: {} END_OF_USER_MARKER",
+        "observed_item_".repeat(40)
+    );
+    let long_json_resp = json!({
+        "k1": "v1",
+        "k2": "v2",
+        "k3": "v3",
+        "k4": "v4",
+        "k5": "v5",
+        "k6": "SIXTH_KEY_MUST_NOT_BE_TRUNCATED_MARKER",
+        "rationale": format!("{} END_OF_RATIONALE_MARKER", "reason_".repeat(40))
+    })
+    .to_string();
+    let long_req = json!({
+        "model": "gpt-4o",
+        "messages": [
+            {"role": "system", "content": "System instructions."},
+            {"role": "user", "content": long_user}
+        ]
+    });
+    let parsed_long_req = parse_request("openai_chat", &long_req).unwrap();
+    let parsed_long_resp = tokprof::parse_response::parse_response_json(
+        "openai_chat",
+        &json!({
+            "choices": [{"message": {"content": long_json_resp}}],
+            "usage": {"prompt_tokens": 500, "completion_tokens": 120}
+        }),
+    );
+    let long_rec = build_record(BuildRecordArgs {
+        parsed: &parsed_long_req,
+        response: Some(&parsed_long_resp),
+        counter: &counter,
+        salt: b"test-salt",
+        components: None,
+        endpoint: "/chat/completions",
+        status: Some(200),
+        latency_ms: Some(200),
+        ttfb_ms: Some(100),
+        run: None,
+        error: None,
+        ts: Some(1_700_000_010.0),
+        include_text: Some(true),
+    });
+    let html = tokprof::report::render_html(&[long_rec], 5.0, None, "Test Report", None);
+    assert!(html.contains("END_OF_USER_MARKER"));
+    assert!(html.contains("SIXTH_KEY_MUST_NOT_BE_TRUNCATED_MARKER"));
+    assert!(html.contains("END_OF_RATIONALE_MARKER"));
+    assert!(html.contains("data-action=\"toggle-turn-card\""));
+    assert!(!html.contains("onclick="));
+    assert!(!html.contains("text-overflow: ellipsis"));
+}
+
+
+
+
+

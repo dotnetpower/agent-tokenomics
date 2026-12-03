@@ -93,7 +93,18 @@ def build_draft(turns: list[dict[str, str | int]]) -> list[dict[str, str]]:
 
 def merge_candidate(dataset: list[dict[str, str]], turns: list[dict[str, str | int]]) -> list[str]:
     """Fill candidate_* columns in place; return case_ids that had no match."""
-    by_id = {case_id(t): t for t in turns}
+    by_id: dict[str, dict[str, str | int]] = {}
+    dups: list[str] = []
+    for t in turns:
+        cid = case_id(t)
+        if cid in by_id:
+            dups.append(cid)
+        by_id[cid] = t
+    if dups:
+        print(
+            f"warning: duplicate candidate case_id(s) overwritten: {', '.join(dups)}",
+            file=sys.stderr,
+        )
     missing = []
     for row in dataset:
         t = by_id.get(row["case_id"])

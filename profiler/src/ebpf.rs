@@ -113,12 +113,37 @@ pub fn is_root() -> bool {
     }
 }
 
+fn has_ebpf_capabilities() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        let Ok(status) = std::fs::read_to_string("/proc/self/status") else {
+            return false;
+        };
+        for line in status.lines() {
+            if let Some(hex_str) = line.strip_prefix("CapEff:") {
+                if let Ok(caps) = u64::from_str_radix(hex_str.trim(), 16) {
+                    const CAP_PERFMON_BIT: u64 = 1u64 << 38;
+                    const CAP_BPF_BIT: u64 = 1u64 << 39;
+                    const CAP_SYS_ADMIN_BIT: u64 = 1u64 << 21;
+                    return (caps & CAP_SYS_ADMIN_BIT) != 0
+                        || ((caps & CAP_BPF_BIT) != 0 && (caps & CAP_PERFMON_BIT) != 0);
+                }
+            }
+        }
+        false
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        false
+    }
+}
+
 pub fn ebpf_can_run(explicit: Option<&str>, interactive: bool) -> Option<PathBuf> {
     if !cfg!(target_os = "linux") {
         return None;
     }
     let exe = find_helper(explicit, true)?;
-    if is_root() {
+    if is_root() || has_ebpf_capabilities() {
         return Some(exe);
     }
     which_exe("sudo")?;

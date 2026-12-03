@@ -12,18 +12,21 @@ _here = os.path.dirname(os.path.abspath(__file__))
 
 
 def _run_chained():
-    for entry in sys.path:
+    seen = set()
+    for idx, entry in enumerate(sys.path):
         try:
-            if os.path.abspath(entry or ".") == _here:
+            abs_dir = os.path.abspath(entry or ".")
+            if abs_dir == _here or abs_dir in seen:
                 continue
-            candidate = os.path.join(entry, "sitecustomize.py")
+            seen.add(abs_dir)
+            candidate = os.path.join(abs_dir, "sitecustomize.py")
             if os.path.isfile(candidate):
-                spec = importlib.util.spec_from_file_location("_chained_sitecustomize", candidate)
-                module = importlib.util.module_from_spec(spec)
-                spec.loader.exec_module(module)
-                return
+                spec = importlib.util.spec_from_file_location(f"_chained_sitecustomize_{idx}", candidate)
+                if spec and spec.loader:
+                    module = importlib.util.module_from_spec(spec)
+                    spec.loader.exec_module(module)
         except Exception:
-            return
+            continue
 
 
 try:

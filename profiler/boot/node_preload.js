@@ -73,22 +73,29 @@ function emitStdoutChunks(payload) {
 
 const pendingBodies = new Map();
 let nextSendId = 1;
+let flushingOnExit = false;
 
 function flushPendingOnExit() {
-  if (pendingBodies.size === 0) return;
+  if (flushingOnExit || pendingBodies.size === 0) return;
+  flushingOnExit = true;
   try {
-    const items = Array.from(pendingBodies.values());
-    pendingBodies.clear();
+    const items = Array.from(pendingBodies.values()).map((b) => b.toString("base64"));
     const { spawn } = require("child_process");
     const targetUrl = INGEST_URL || `http://127.0.0.1:${PORT}/__tokprof/ingest`;
-    const script = `const http=require("http"),https=require("https");const u=new URL(process.argv[1]);const tok=process.argv[2];const items=JSON.parse(process.argv[3]);for(const b of items){const buf=Buffer.from(b,"base64");const m=u.protocol==="https:"?https:http;const r=m.request({hostname:u.hostname,port:Number(u.port)||(u.protocol==="https:"?443:80),path:u.pathname||"/__tokprof/ingest",method:"POST",headers:{"Content-Type":"application/json","Content-Length":buf.length,"X-Tokprof-Token":tok}},res=>res.resume());r.on("error",()=>{});r.end(buf);}`;
+    const script = `const http=require("http"),https=require("https");let raw="";process.stdin.setEncoding("utf8");process.stdin.on("data",c=>raw+=c);process.stdin.on("end",()=>{try{const cfg=JSON.parse(raw);const u=new URL(cfg.url);for(const b of cfg.items){const buf=Buffer.from(b,"base64");const m=u.protocol==="https:"?https:http;const r=m.request({hostname:u.hostname,port:Number(u.port)||(u.protocol==="https:"?443:80),path:u.pathname||"/__tokprof/ingest",method:"POST",headers:{"Content-Type":"application/json","Content-Length":buf.length,"X-Tokprof-Token":cfg.token}},res=>res.resume());r.on("error",()=>{});r.end(buf);}}catch(_){}});`;
     const child = spawn(
       process.execPath,
-      ["-e", script, targetUrl, TOKEN, JSON.stringify(items.map((b) => b.toString("base64")))],
-      { detached: true, stdio: "ignore", env: {} }
+      ["-e", script],
+      { detached: true, stdio: ["pipe", "ignore", "ignore"], env: {} }
     );
+    if (child.stdin) {
+      child.stdin.end(JSON.stringify({ url: targetUrl, token: TOKEN, items }));
+      pendingBodies.clear();
+    }
     child.unref();
-  } catch (_) { /* best effort */ }
+  } catch (_) { /* best effort */ } finally {
+    flushingOnExit = false;
+  }
 }
 
 if (ACTIVE) {
@@ -97,6 +104,16 @@ if (ACTIVE) {
     flushPendingOnExit();
     return origProcessExit.call(this, code);
   };
+  process.on("beforeExit", () => {
+    flushPendingOnExit();
+  });
+  for (const sig of ["SIGINT", "SIGTERM"]) {
+    try {
+      process.prependListener(sig, () => {
+        flushPendingOnExit();
+      });
+    } catch (_) {}
+  }
 }
 
 function send(payload) {
@@ -165,7 +182,7 @@ function decodeBody(buf, encoding) {
 }
 
 function parseReqArgs(defaultProto, arg0, arg1) {
-  let method = "GET", hostname = "localhost", port = 0, pathname = "/", proto = defaultProto;
+  let method = "GET", hostname = "localhost", port = 0, pathname = "/", rawPath = "/", proto = defaultProto;
   let opts = null;
   if (typeof arg0 === "string" || arg0 instanceof URL) {
     const u = new URL(String(arg0));
@@ -173,6 +190,7 @@ function parseReqArgs(defaultProto, arg0, arg1) {
     hostname = u.hostname || "localhost";
     port = Number(u.port) || 0;
     pathname = u.pathname || "/";
+    rawPath = (u.pathname || "/") + (u.search || "");
     if (arg1 && typeof arg1 === "object" && typeof arg1 !== "function") opts = arg1;
   } else if (arg0 && typeof arg0 === "object") {
     opts = arg0;
@@ -195,10 +213,14 @@ function parseReqArgs(defaultProto, arg0, arg1) {
       }
     }
     if (opts.port) port = Number(opts.port) || port;
-    if (opts.path || opts.pathname) pathname = String(opts.path || opts.pathname).split("?")[0] || "/";
+    if (opts.path || opts.pathname) {
+      const pStr = String(opts.path || opts.pathname);
+      rawPath = pStr || "/";
+      pathname = pStr.split("?")[0] || "/";
+    }
   }
   if (!port) port = proto === "https:" ? 443 : 80;
-  return { method, hostname, port, pathname };
+  return { method, hostname, port, pathname, rawPath };
 }
 
 function wrapHttpModule(mod, defaultProto) {
@@ -216,7 +238,9 @@ function wrapHttpModule(mod, defaultProto) {
       let reqSize = 0;
       const addReq = (chunk, enc) => {
         if (!chunk || typeof chunk === "function" || reqSize >= CAP) return;
-        const buf = Buffer.isBuffer(chunk) ? chunk : (chunk instanceof Uint8Array ? Buffer.from(chunk) : Buffer.from(String(chunk), typeof enc === "string" ? enc : "utf8"));
+        const raw = Buffer.isBuffer(chunk) ? chunk : (chunk instanceof Uint8Array ? Buffer.from(chunk) : Buffer.from(String(chunk), typeof enc === "string" ? enc : "utf8"));
+        const remaining = CAP - reqSize;
+        const buf = raw.length > remaining ? raw.subarray(0, remaining) : raw;
         reqChunks.push(buf);
         reqSize += buf.length;
       };
@@ -236,7 +260,9 @@ function wrapHttpModule(mod, defaultProto) {
               if (chunk !== null && chunk !== undefined) {
                 if (ttfb === null) ttfb = Date.now() - t0;
                 if (respSize < CAP) {
-                  const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, typeof enc === "string" ? enc : undefined);
+                  const raw = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, typeof enc === "string" ? enc : undefined);
+                  const remaining = CAP - respSize;
+                  const buf = raw.length > remaining ? raw.subarray(0, remaining) : raw;
                   respChunks.push(buf);
                   respSize += buf.length;
                 }
@@ -245,7 +271,7 @@ function wrapHttpModule(mod, defaultProto) {
                 const text = decodeBody(Buffer.concat(respChunks), res.headers && res.headers["content-encoding"]);
                 const ctype = String((res.headers && res.headers["content-type"]) || "");
                 send({
-                  path: info.pathname, host: info.hostname, port: info.port, request: reqText,
+                  path: info.rawPath, host: info.hostname, port: info.port, request: reqText,
                   status: res.statusCode, response: text, sse: ctype.includes("text/event-stream"),
                   ts: t0 / 1000, ttfb_ms: ttfb, latency_ms: Date.now() - t0, error: null,
                 });
@@ -286,7 +312,9 @@ function wrapHttp2Module() {
             let reqSize = 0;
             const addReq = (chunk, enc) => {
               if (!chunk || typeof chunk === "function" || reqSize >= CAP) return;
-              const buf = Buffer.isBuffer(chunk) ? chunk : (chunk instanceof Uint8Array ? Buffer.from(chunk) : Buffer.from(String(chunk), typeof enc === "string" ? enc : "utf8"));
+              const raw = Buffer.isBuffer(chunk) ? chunk : (chunk instanceof Uint8Array ? Buffer.from(chunk) : Buffer.from(String(chunk), typeof enc === "string" ? enc : "utf8"));
+              const remaining = CAP - reqSize;
+              const buf = raw.length > remaining ? raw.subarray(0, remaining) : raw;
               reqChunks.push(buf);
               reqSize += buf.length;
             };
@@ -299,25 +327,32 @@ function wrapHttp2Module() {
                 const reqText = Buffer.concat(reqChunks).toString("utf8");
                 if (!plausible("POST", pathname, reqText)) return;
                 const respChunks = [];
-                let respSize = 0, ttfb = null;
-                stream.on("data", (chunk) => {
-                  if (ttfb === null) ttfb = Date.now() - t0;
-                  if (respSize < CAP) {
-                    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-                    respChunks.push(buf);
-                    respSize += buf.length;
-                  }
-                });
-                stream.on("end", () => {
+                let respSize = 0, ttfb = null, sent = false;
+                const finishH2 = (errMsg) => {
+                  if (sent) return;
+                  sent = true;
                   const text = decodeBody(Buffer.concat(respChunks), respHeaders && respHeaders["content-encoding"]);
                   const ctype = String((respHeaders && respHeaders["content-type"]) || "");
                   const status = Number((respHeaders && respHeaders[":status"]) || 200);
                   send({
                     path: pathname, host: authUrl.hostname, port: Number(authUrl.port) || (authUrl.protocol === "https:" ? 443 : 80),
                     request: reqText, status, response: text, sse: ctype.includes("text/event-stream"),
-                    ts: t0 / 1000, ttfb_ms: ttfb !== null ? ttfb : (Date.now() - t0), latency_ms: Date.now() - t0, error: null,
+                    ts: t0 / 1000, ttfb_ms: ttfb !== null ? ttfb : (Date.now() - t0), latency_ms: Date.now() - t0, error: errMsg || null,
                   });
+                };
+                stream.on("data", (chunk) => {
+                  if (ttfb === null) ttfb = Date.now() - t0;
+                  if (respSize < CAP) {
+                    const raw = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+                    const remaining = CAP - respSize;
+                    const buf = raw.length > remaining ? raw.subarray(0, remaining) : raw;
+                    respChunks.push(buf);
+                    respSize += buf.length;
+                  }
                 });
+                stream.on("end", () => finishH2(null));
+                stream.on("aborted", () => finishH2("h2_stream_aborted"));
+                stream.on("error", (err) => finishH2(err ? String(err.message || err) : "h2_stream_error"));
               } catch (e) { warn("h2 hook error: " + e.message); }
             });
           } catch (e) { warn("h2 hook error: " + e.message); }
@@ -380,16 +415,22 @@ if (ACTIVE && typeof globalThis.fetch === "function") {
           (async () => {
             const reader = copy.body.getReader();
             const chunks = [];
-            let size = 0;
+            let fetchSize = 0;
             let firstByteMs = null;
             for (;;) {
               const { done, value } = await reader.read();
               if (done) break;
               if (firstByteMs === null) firstByteMs = Date.now() - reqStartMs;
-              if (value && size < CAP) {
-                const buf = Buffer.from(value);
+              if (value && fetchSize < CAP) {
+                const raw = Buffer.from(value);
+                const rem = CAP - fetchSize;
+                const buf = raw.length > rem ? raw.subarray(0, rem) : raw;
                 chunks.push(buf);
-                size += buf.length;
+                fetchSize += buf.length;
+              }
+              if (fetchSize >= CAP) {
+                try { await reader.cancel(); } catch (_) {}
+                break;
               }
             }
             const text = Buffer.concat(chunks).toString("utf8");

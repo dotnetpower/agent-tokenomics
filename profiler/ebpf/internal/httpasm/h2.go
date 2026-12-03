@@ -24,7 +24,8 @@ const (
 	flagPadded     = 0x8
 	flagPriority   = 0x20
 
-	maxH2Streams = 512
+	maxH2Streams     = 512
+	maxH2HeaderBlock = 256 * 1024
 )
 
 type h2stream struct {
@@ -54,6 +55,7 @@ type h2conn struct {
 	req, resp h2dir
 	streams   map[uint32]*h2stream
 	bad       bool
+	evicted   int
 }
 
 func newH2() *h2conn {
@@ -124,13 +126,33 @@ func (h *h2conn) stream(id uint32, now time.Time) *h2stream {
 				}
 			}
 			if !first {
+				if !foundDone {
+					h.evicted++
+				}
 				delete(h.streams, evictID)
 			}
 		}
-		s = &h2stream{t0: now}
+		s = &h2stream{t0: now, tLast: now}
 		h.streams[id] = s
 	}
 	return s
+}
+
+// sweepStreams removes stale half-open HTTP/2 streams that never received END_STREAM.
+func (h *h2conn) sweepStreams(now time.Time, maxAge time.Duration) int {
+	removed := 0
+	for id, st := range h.streams {
+		ref := st.tLast
+		if ref.IsZero() {
+			ref = st.t0
+		}
+		if now.Sub(ref) >= maxAge {
+			delete(h.streams, id)
+			h.evicted++
+			removed++
+		}
+	}
+	return removed
 }
 
 func (h *h2conn) frame(dir int, d *h2dir, typ, flags byte, id uint32, p []byte, now time.Time) *h2stream {
@@ -194,7 +216,7 @@ func (h *h2conn) frame(dir int, d *h2dir, typ, flags byte, id uint32, p []byte, 
 			return nil
 		}
 		d.block = append(d.block, p...)
-		if len(d.block) > 1<<20 {
+		if len(d.block) > maxH2HeaderBlock {
 			h.bad = true
 			return nil
 		}

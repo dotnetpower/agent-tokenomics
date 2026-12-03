@@ -12,6 +12,7 @@ pub struct ParsedResponse {
     pub tool_calls: Vec<String>,
     pub text: String,
     pub has_usage: bool,
+    pub truncated: bool,
     pub error: Option<String>,
 }
 
@@ -29,6 +30,14 @@ fn non_neg_int(v: Option<&Value>) -> Option<i64> {
         }
     }
     None
+}
+
+pub fn usage_has_any(u: &Usage) -> bool {
+    u.input_total.unwrap_or(0) > 0
+        || u.output.unwrap_or(0) > 0
+        || u.cached.unwrap_or(0) > 0
+        || u.cache_write.unwrap_or(0) > 0
+        || u.reasoning.unwrap_or(0) > 0
 }
 
 pub fn usage_openai_chat(u: &Map<String, Value>) -> Usage {
@@ -72,11 +81,13 @@ pub fn usage_openai_chat(u: &Map<String, Value>) -> Usage {
             if let Some(base_in) = in_tok {
                 let total_tok = non_neg_int(u.get("totalTokens"));
                 let out_v = out_tok.unwrap_or(0);
-                if total_tok == Some(base_in + cr + cw + out_v)
+                let cache_sum = cr.saturating_add(cw);
+                let combined_in = base_in.saturating_add(cache_sum);
+                if total_tok == Some(combined_in.saturating_add(out_v))
                     || total_tok.is_none()
-                    || base_in < cr + cw
+                    || base_in < cache_sum
                 {
-                    in_tok = Some(base_in + cr + cw);
+                    in_tok = Some(combined_in);
                 }
             }
         }
@@ -113,15 +124,26 @@ pub fn usage_openai_responses(u: &Map<String, Value>) -> Usage {
 pub fn usage_anthropic(u: &Map<String, Value>, into: &mut Usage) {
     let base = non_neg_int(u.get("input_tokens"));
     let read = non_neg_int(u.get("cache_read_input_tokens"));
-    let write = non_neg_int(u.get("cache_creation_input_tokens"));
+    let mut write = non_neg_int(u.get("cache_creation_input_tokens"));
+    if let Some(cc) = u.get("cache_creation").and_then(|v| v.as_object()) {
+        let w5m = non_neg_int(cc.get("ephemeral_5m_input_tokens")).unwrap_or(0);
+        let w1h = non_neg_int(cc.get("ephemeral_1h_input_tokens")).unwrap_or(0);
+        let ttl_sum = w5m.saturating_add(w1h);
+        if write.is_none() && ttl_sum > 0 {
+            write = Some(ttl_sum);
+        }
+    }
+    if read.is_some() {
+        into.cached = read;
+    }
+    if write.is_some() {
+        into.cache_write = write;
+    }
     if let Some(b) = base {
-        into.input_total = Some(b + read.unwrap_or(0) + write.unwrap_or(0));
-        if read.is_some() {
-            into.cached = read;
-        }
-        if write.is_some() {
-            into.cache_write = write;
-        }
+        into.input_total = Some(
+            b.saturating_add(read.unwrap_or(0))
+                .saturating_add(write.unwrap_or(0)),
+        );
     }
     if let Some(out) = non_neg_int(u.get("output_tokens")) {
         into.output = Some(out);
@@ -132,7 +154,7 @@ pub fn usage_gemini(u: &Map<String, Value>) -> Usage {
     let prompt = non_neg_int(u.get("promptTokenCount"));
     let tool_prompt = non_neg_int(u.get("toolUsePromptTokenCount")).unwrap_or(0);
     Usage {
-        input_total: prompt.map(|p| p + tool_prompt),
+        input_total: prompt.map(|p| p.saturating_add(tool_prompt)),
         cached: non_neg_int(u.get("cachedContentTokenCount")),
         cache_write: None,
         output: non_neg_int(u.get("candidatesTokenCount")),
@@ -273,8 +295,11 @@ fn apply_extra(provider: &str, o: &Map<String, Value>, r: &mut ParsedResponse) {
         }
         if provider == COMPLETIONS {
             if let Some(u) = o.get("usage").and_then(|v| v.as_object()) {
-                r.usage = usage_openai_chat(u);
-                r.has_usage = true;
+                let parsed = usage_openai_chat(u);
+                if usage_has_any(&parsed) {
+                    r.usage = parsed;
+                    r.has_usage = true;
+                }
             }
             if let Some(choices) = o.get("choices").and_then(|v| v.as_array()) {
                 for ch in choices {
@@ -287,19 +312,23 @@ fn apply_extra(provider: &str, o: &Map<String, Value>, r: &mut ParsedResponse) {
                     }
                 }
             }
-            for key in ["response", "content", "generated_text"] {
-                if let Some(txt) = o.get(key).and_then(|v| v.as_str()) {
-                    r.text.push_str(txt);
-                    break;
+            if r.text.is_empty() {
+                for key in ["response", "content", "generated_text"] {
+                    if let Some(txt) = o.get(key).and_then(|v| v.as_str()) {
+                        r.text.push_str(txt);
+                        break;
+                    }
                 }
             }
-            if let Some(txt) = o
-                .get("token")
-                .and_then(|v| v.as_object())
-                .and_then(|t| t.get("text"))
-                .and_then(|v| v.as_str())
-            {
-                r.text.push_str(txt);
+            if r.text.is_empty() {
+                if let Some(txt) = o
+                    .get("token")
+                    .and_then(|v| v.as_object())
+                    .and_then(|t| t.get("text"))
+                    .and_then(|v| v.as_str())
+                {
+                    r.text.push_str(txt);
+                }
             }
         } else if provider == OPENAI_CHAT {
             if !o.contains_key("choices") {
@@ -414,12 +443,13 @@ pub fn parse_response_json(provider: &str, obj: &Value) -> ParsedResponse {
     let Some(map) = obj.as_object() else {
         return r;
     };
-    if let Some(err_v) = map.get("error") {
+    if let Some(err_v) = map.get("error").filter(|v| !v.is_null()) {
         match err_v {
-            Value::String(s) => r.error = Some(s.clone()),
+            Value::String(s) if !s.is_empty() => r.error = Some(s.clone()),
             Value::Object(eo) => {
                 let msg = eo
                     .get("type")
+                    .or_else(|| eo.get("code"))
                     .or_else(|| eo.get("message"))
                     .and_then(|v| v.as_str())
                     .unwrap_or("error");
@@ -427,11 +457,30 @@ pub fn parse_response_json(provider: &str, obj: &Value) -> ParsedResponse {
             }
             _ => {}
         }
+    } else if let Some(nested_resp) = map.get("response").and_then(|v| v.as_object()) {
+        if let Some(err_v) = nested_resp.get("error").filter(|v| !v.is_null()) {
+            match err_v {
+                Value::String(s) if !s.is_empty() => r.error = Some(s.clone()),
+                Value::Object(eo) => {
+                    let msg = eo
+                        .get("type")
+                        .or_else(|| eo.get("code"))
+                        .or_else(|| eo.get("message"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("error");
+                    r.error = Some(msg.to_string());
+                }
+                _ => {}
+            }
+        }
     }
     if provider == OPENAI_CHAT {
         if let Some(u) = map.get("usage").and_then(|v| v.as_object()) {
-            r.usage = usage_openai_chat(u);
-            r.has_usage = true;
+            let parsed = usage_openai_chat(u);
+            if usage_has_any(&parsed) {
+                r.usage = parsed;
+                r.has_usage = true;
+            }
         }
         if let Some(choices) = map.get("choices").and_then(|v| v.as_array()) {
             for ch in choices {
@@ -460,11 +509,15 @@ pub fn parse_response_json(provider: &str, obj: &Value) -> ParsedResponse {
             }
         }
     } else if provider == OPENAI_RESPONSES {
-        if let Some(u) = map.get("usage").and_then(|v| v.as_object()) {
+        let resp_map = map
+            .get("response")
+            .and_then(|v| v.as_object())
+            .unwrap_or(map);
+        if let Some(u) = resp_map.get("usage").and_then(|v| v.as_object()) {
             r.usage = usage_openai_responses(u);
             r.has_usage = true;
         }
-        if let Some(out_arr) = map.get("output").and_then(|v| v.as_array()) {
+        if let Some(out_arr) = resp_map.get("output").and_then(|v| v.as_array()) {
             for item in out_arr {
                 let Some(io) = item.as_object() else { continue };
                 let itype = io.get("type").and_then(|v| v.as_str()).unwrap_or("");
@@ -493,6 +546,11 @@ pub fn parse_response_json(provider: &str, obj: &Value) -> ParsedResponse {
                         }
                     }
                 }
+            }
+        }
+        if r.text.is_empty() {
+            if let Some(ot) = resp_map.get("output_text").and_then(|v| v.as_str()) {
+                r.text.push_str(ot);
             }
         }
     } else if provider == ANTHROPIC {
@@ -525,23 +583,31 @@ pub fn parse_response_json(provider: &str, obj: &Value) -> ParsedResponse {
 }
 
 fn find_next_sse_boundary(slice: &[u8]) -> Option<(usize, usize)> {
-    let mut offset = 0usize;
-    while offset < slice.len() {
-        let rel = slice[offset..].iter().position(|&b| b == b'\n')?;
-        let i = offset + rel;
-        if i + 1 < slice.len() && slice[i + 1] == b'\n' {
-            if i > 0 && slice[i - 1] == b'\r' {
-                return Some((i - 1, 3));
+    let mut pos = 0usize;
+    while pos + 1 < slice.len() {
+        let b = slice[pos];
+        if b == b'\n' {
+            if slice[pos + 1] == b'\n' {
+                return Some((pos, 2));
             }
-            return Some((i, 2));
-        }
-        if i + 2 < slice.len() && slice[i + 1] == b'\r' && slice[i + 2] == b'\n' {
-            if i > 0 && slice[i - 1] == b'\r' {
-                return Some((i - 1, 4));
+            if pos + 2 < slice.len() && slice[pos + 1] == b'\r' && slice[pos + 2] == b'\n' {
+                return Some((pos, 3));
             }
-            return Some((i, 3));
+        } else if b == b'\r' && slice[pos + 1] == b'\r' {
+            return Some((pos, 2));
+        } else if b == b'\r' {
+            if pos + 2 < slice.len() && slice[pos + 1] == b'\n' && slice[pos + 2] == b'\n' {
+                return Some((pos, 3));
+            }
+            if pos + 3 < slice.len()
+                && slice[pos + 1] == b'\n'
+                && slice[pos + 2] == b'\r'
+                && slice[pos + 3] == b'\n'
+            {
+                return Some((pos, 4));
+            }
         }
-        offset = i + 1;
+        pos += 1;
     }
     None
 }
@@ -621,6 +687,8 @@ impl SSEParser {
                 let rem = &data[cur..];
                 if rem.len() <= MAX_SSE_BUFFER {
                     self.buf.extend_from_slice(rem);
+                } else {
+                    self.result.truncated = true;
                 }
             }
             return;
@@ -629,6 +697,7 @@ impl SSEParser {
         if self.buf.len().saturating_sub(self.pos) + data.len() > MAX_SSE_BUFFER {
             self.buf.clear();
             self.pos = 0;
+            self.result.truncated = true;
             return;
         }
         self.buf.extend_from_slice(data);
@@ -654,13 +723,30 @@ impl SSEParser {
             self.feed(raw.as_bytes());
             return;
         }
+        let mut pending = String::new();
         for line in raw.lines() {
-            if let Some(rest) = line.strip_prefix("data:") {
+            let trimmed = line.trim_start_matches([' ', '\t']);
+            if let Some(rest) = trimmed.strip_prefix("data:") {
                 let payload = rest.trim();
-                if !payload.is_empty() && payload != "[DONE]" {
+                if payload.is_empty() || payload == "[DONE]" {
+                    continue;
+                }
+                if pending.is_empty() && serde_json::from_str::<Value>(payload).is_ok() {
                     self.process_json_bytes(payload.as_bytes());
+                } else {
+                    if !pending.is_empty() {
+                        pending.push('\n');
+                    }
+                    pending.push_str(payload);
+                    if serde_json::from_str::<Value>(&pending).is_ok() {
+                        let buf = std::mem::take(&mut pending);
+                        self.process_json_bytes(buf.as_bytes());
+                    }
                 }
             }
+        }
+        if !pending.is_empty() {
+            self.process_json_bytes(pending.as_bytes());
         }
     }
 
@@ -682,6 +768,9 @@ impl SSEParser {
             && find_subslice(slice, b"\"choices\"").is_some()
             && find_subslice(slice, b"\"usage\"").is_none()
             && find_subslice(slice, b"\"tool_calls\"").is_none()
+            && find_subslice(slice, b"\"function_call\"").is_none()
+            && find_subslice(slice, b"\"reasoning").is_none()
+            && find_subslice(slice, b"\"refusal\"").is_none()
             && find_subslice(slice, b"\"error\"").is_none()
         {
             if let Ok(chunk) = serde_json::from_slice::<FastChatChunk<'_>>(slice) {
@@ -717,8 +806,9 @@ impl SSEParser {
                 line_end -= 1;
             }
             let line = &raw[line_start..line_end];
-            if line.starts_with(b"data:") {
-                let p = trim_ascii(&line[5..]);
+            let trimmed_line = trim_ascii(line);
+            if trimmed_line.starts_with(b"data:") {
+                let p = trim_ascii(&trimmed_line[5..]);
                 if let Some(ref mut joined) = multi_payload {
                     joined.push(b'\n');
                     joined.extend_from_slice(p);
@@ -763,8 +853,11 @@ impl SSEParser {
         let p = self.provider.as_str();
         if p == OPENAI_CHAT {
             if let Some(u) = o.get("usage").and_then(|v| v.as_object()) {
-                self.result.usage = usage_openai_chat(u);
-                self.result.has_usage = true;
+                let parsed = usage_openai_chat(u);
+                if usage_has_any(&parsed) {
+                    self.result.usage = parsed;
+                    self.result.has_usage = true;
+                }
             }
             if let Some(choices) = o.get("choices").and_then(|v| v.as_array()) {
                 for ch in choices {
@@ -930,13 +1023,16 @@ const EVENTSTREAM_HINTS: &[&str] = &[
 pub fn extract_eventstream_objects_bytes(buf: &[u8]) -> Vec<Map<String, Value>> {
     let mut out = Vec::new();
     let mut pos = 0usize;
-    while pos.checked_add(16).map(| end| end <= buf.len()).unwrap_or(false)
+    let mut crc_failed = false;
+    while pos.checked_add(16).map(|end| end <= buf.len()).unwrap_or(false)
         && out.len() < MAX_EVENTSTREAM_FRAMES
     {
         let total_len =
             u32::from_be_bytes([buf[pos], buf[pos + 1], buf[pos + 2], buf[pos + 3]]) as usize;
         let headers_len =
             u32::from_be_bytes([buf[pos + 4], buf[pos + 5], buf[pos + 6], buf[pos + 7]]) as usize;
+        let prelude_crc =
+            u32::from_be_bytes([buf[pos + 8], buf[pos + 9], buf[pos + 10], buf[pos + 11]]);
         let Some(frame_end) = pos.checked_add(total_len) else {
             break;
         };
@@ -944,6 +1040,20 @@ pub fn extract_eventstream_objects_bytes(buf: &[u8]) -> Vec<Map<String, Value>> 
             break;
         };
         if total_len < 16 || frame_end > buf.len() || payload_rel_start > total_len - 4 {
+            break;
+        }
+        let msg_crc = u32::from_be_bytes([
+            buf[frame_end - 4],
+            buf[frame_end - 3],
+            buf[frame_end - 2],
+            buf[frame_end - 1],
+        ]);
+        let computed_prelude = crate::hardening::crc32_ieee(&buf[pos..pos + 8]);
+        let computed_msg = crate::hardening::crc32_ieee(&buf[pos..frame_end - 4]);
+        if (prelude_crc != 0 && prelude_crc != computed_prelude)
+            || (msg_crc != 0 && msg_crc != computed_msg)
+        {
+            crc_failed = true;
             break;
         }
         let payload = &buf[pos + payload_rel_start..frame_end - 4];
@@ -954,7 +1064,7 @@ pub fn extract_eventstream_objects_bytes(buf: &[u8]) -> Vec<Map<String, Value>> 
             }
         }
     }
-    if !out.is_empty() {
+    if !out.is_empty() || crc_failed {
         return out;
     }
     let text = String::from_utf8_lossy(buf);

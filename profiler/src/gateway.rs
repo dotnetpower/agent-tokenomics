@@ -58,14 +58,28 @@ impl Route {
 }
 
 pub fn parse_content_length(cl: Option<&str>) -> Option<usize> {
-    let first = cl?.split(',').next()?.trim();
-    first.parse::<usize>().ok()
+    let raw = cl?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let mut parsed: Option<usize> = None;
+    for part in raw.split(',') {
+        let p = part.trim();
+        let val = p.parse::<usize>().ok()?;
+        match parsed {
+            None => parsed = Some(val),
+            Some(prev) if prev == val => {}
+            Some(_) => return None, // reject conflicting Content-Length values
+        }
+    }
+    parsed
 }
 
 pub struct BodyFramer {
     pub chunked: bool,
     pub remaining: Option<usize>,
     pub done: bool,
+    pub malformed: bool,
     buf: Vec<u8>,
     pos: usize,
     chunk_left: usize,
@@ -89,6 +103,7 @@ impl BodyFramer {
             chunked,
             remaining,
             done,
+            malformed: false,
             buf: Vec::new(),
             pos: 0,
             chunk_left: 0,
@@ -146,10 +161,12 @@ impl BodyFramer {
                     self.pos = line_end + 2;
                     let size_str = std::str::from_utf8(size_slice).unwrap_or("").trim();
                     let Ok(sz) = usize::from_str_radix(size_str, 16) else {
+                        self.malformed = true;
                         self.done = true;
                         break;
                     };
                     if sz > MAX_BODY {
+                        self.malformed = true;
                         self.done = true;
                         break;
                     }
@@ -206,39 +223,57 @@ fn decode_single_encoding(data: &[u8], enc: &str, cap: usize) -> Vec<u8> {
     if enc.is_empty() || enc == "identity" {
         return data.to_vec();
     }
+    let limit = cap as u64 + 1;
     if enc.contains("gzip") {
-        let mut dec = flate2::read::MultiGzDecoder::new(data).take(cap as u64);
+        let mut dec = flate2::read::MultiGzDecoder::new(data).take(limit);
         let mut out = Vec::new();
         if dec.read_to_end(&mut out).is_ok() && !out.is_empty() {
+            if out.len() > cap {
+                out.truncate(cap);
+            }
             return out;
         }
     } else if enc.contains("deflate") {
-        let mut zdec = ZlibDecoder::new(data).take(cap as u64);
+        let mut zdec = ZlibDecoder::new(data).take(limit);
         let mut out = Vec::new();
         if zdec.read_to_end(&mut out).is_ok() && !out.is_empty() {
+            if out.len() > cap {
+                out.truncate(cap);
+            }
             return out;
         }
         out.clear();
-        let mut rdec = DeflateDecoder::new(data).take(cap as u64);
+        let mut rdec = DeflateDecoder::new(data).take(limit);
         if rdec.read_to_end(&mut out).is_ok() {
+            if out.len() > cap {
+                out.truncate(cap);
+            }
             return out;
         }
     } else if enc.contains("br") {
-        let mut dec = brotli::Decompressor::new(data, 4096).take(cap as u64);
+        let mut dec = brotli::Decompressor::new(data, 4096).take(limit);
         let mut out = Vec::new();
         if dec.read_to_end(&mut out).is_ok() {
+            if out.len() > cap {
+                out.truncate(cap);
+            }
             return out;
         }
     } else if enc.contains("zstd") {
         if let Ok(dec) = ruzstd::StreamingDecoder::new(data) {
             let mut out = Vec::new();
-            if dec.take(cap as u64).read_to_end(&mut out).is_ok() {
+            if dec.take(limit).read_to_end(&mut out).is_ok() {
+                if out.len() > cap {
+                    out.truncate(cap);
+                }
                 return out;
             }
         }
     }
     data.to_vec()
 }
+
+const MAX_ENCODING_LAYERS: usize = 3;
 
 pub fn decode_content_encoding(data: &[u8], encoding: Option<&str>) -> Vec<u8> {
     let raw = encoding.unwrap_or("").trim().to_ascii_lowercase();
@@ -247,10 +282,15 @@ pub fn decode_content_encoding(data: &[u8], encoding: Option<&str>) -> Vec<u8> {
     }
     let cap = 32 * 1024 * 1024usize;
     let mut cur = data.to_vec();
+    let mut layers = 0usize;
     for layer in raw.rsplit(',') {
+        if layers >= MAX_ENCODING_LAYERS {
+            break;
+        }
         let l = layer.trim();
         if !l.is_empty() && l != "identity" {
             cur = decode_single_encoding(&cur, l, cap);
+            layers += 1;
         }
     }
     cur
@@ -289,7 +329,7 @@ fn parse_head(raw: &[u8]) -> (String, Vec<(String, String)>, HashMap<String, Str
     let mut lines = text.split("\r\n");
     let first = lines.next().unwrap_or("").to_string();
     let mut headers = Vec::new();
-    let mut hdict = HashMap::new();
+    let mut hdict: HashMap<String, String> = HashMap::new();
     for ln in lines {
         if ln.is_empty() {
             continue;
@@ -297,7 +337,32 @@ fn parse_head(raw: &[u8]) -> (String, Vec<(String, String)>, HashMap<String, Str
         if let Some((k, v)) = ln.split_once(':') {
             let ks = k.trim().to_string();
             let vs = v.trim().to_string();
-            hdict.insert(ks.to_ascii_lowercase(), vs.clone());
+            let kl = ks.to_ascii_lowercase();
+            if kl == "content-length" {
+                // Combine duplicate Content-Length headers with ',' so parse_content_length rejects conflicting values.
+                hdict
+                    .entry(kl)
+                    .and_modify(|prev| {
+                        if prev != &vs {
+                            prev.push(',');
+                            prev.push_str(&vs);
+                        }
+                    })
+                    .or_insert_with(|| vs.clone());
+            } else if kl == "host" {
+                if let Some(prev) = hdict.get(&kl) {
+                    if !prev.eq_ignore_ascii_case(&vs) {
+                        hdict.insert(
+                            "__tokprof_duplicate_header_conflict".to_string(),
+                            "conflicting duplicate host".to_string(),
+                        );
+                    }
+                } else {
+                    hdict.insert(kl, vs.clone());
+                }
+            } else {
+                hdict.insert(kl, vs.clone());
+            }
             headers.push((ks, vs));
         }
     }
@@ -313,7 +378,14 @@ fn read_request_body<R: Read>(
         .get("transfer-encoding")
         .map(|s| s.to_ascii_lowercase())
         .unwrap_or_default();
+    let has_cl = hd.contains_key("content-length");
     if te.contains("chunked") {
+        if has_cl {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "conflicting Transfer-Encoding and Content-Length headers (smuggling rejected)",
+            ));
+        }
         let mut framer = BodyFramer::new(hd, false);
         let mut out = Vec::new();
         if !prefix.is_empty() {
@@ -323,9 +395,18 @@ fn read_request_body<R: Read>(
         while !framer.done {
             let n = reader.read(&mut chunk)?;
             if n == 0 {
-                break;
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::UnexpectedEof,
+                    "premature EOF in chunked request body",
+                ));
             }
             out.extend_from_slice(&framer.feed(&chunk[..n]));
+            if framer.malformed {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "malformed chunked request body",
+                ));
+            }
             if out.len() > MAX_BODY {
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::InvalidData,
@@ -333,9 +414,24 @@ fn read_request_body<R: Read>(
                 ));
             }
         }
+        if framer.malformed {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "malformed chunked request body",
+            ));
+        }
         return Ok(out);
     }
-    let n = parse_content_length(hd.get("content-length").map(|s| s.as_str())).unwrap_or(0);
+    let n = if let Some(raw_cl) = hd.get("content-length") {
+        parse_content_length(Some(raw_cl.as_str())).ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "malformed or conflicting Content-Length header",
+            )
+        })?
+    } else {
+        0
+    };
     if n > MAX_BODY {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
@@ -353,7 +449,10 @@ fn read_request_body<R: Read>(
         let to_read = rem.min(chunk.len());
         let got = reader.read(&mut chunk[..to_read])?;
         if got == 0 {
-            break;
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::UnexpectedEof,
+                "premature EOF before Content-Length satisfied",
+            ));
         }
         out.extend_from_slice(&chunk[..got]);
         rem -= got;
@@ -398,6 +497,7 @@ pub struct GatewayStats {
     pub bypassed: AtomicUsize,
     pub dropped: AtomicUsize,
     pub active: AtomicUsize,
+    pub overflow_threads: AtomicUsize,
     pub last_request_ts: Mutex<Option<f64>>,
 }
 
@@ -410,10 +510,13 @@ impl Default for GatewayStats {
             bypassed: AtomicUsize::new(0),
             dropped: AtomicUsize::new(0),
             active: AtomicUsize::new(0),
+            overflow_threads: AtomicUsize::new(0),
             last_request_ts: Mutex::new(None),
         }
     }
 }
+
+const MAX_OVERFLOW_THREADS: usize = 64;
 
 const IDLE_POOL_TTL: Duration = Duration::from_secs(45);
 const MAX_IDLE_PER_HOST: usize = 8;
@@ -464,14 +567,28 @@ impl Gateway {
                 if st.is_empty() {
                     return None;
                 }
-                if let Some((h, p)) = st.rsplit_once(':') {
+                let (mut host, port) = if let Some((h, p)) = st.rsplit_once(':') {
                     let pn = p.parse::<usize>().unwrap_or(0);
-                    Some((if h.is_empty() { "0.0.0.0".to_string() } else { h.to_string() }, pn))
+                    let host = if h.is_empty() {
+                        "127.0.0.1".to_string()
+                    } else {
+                        h.to_string()
+                    };
+                    (host, pn)
                 } else if let Ok(pn) = st.parse::<usize>() {
-                    Some(("127.0.0.1".to_string(), pn))
+                    ("127.0.0.1".to_string(), pn)
                 } else {
-                    Some((st.to_string(), 0))
+                    (st.to_string(), 0)
+                };
+                if !crate::hardening::is_loopback_listen_host(&host)
+                    && std::env::var("TOKPROF_ALLOW_REMOTE_LISTEN").ok().as_deref() != Some("1")
+                {
+                    eprintln!(
+                        "tokprof: refusing non-loopback TOKPROF_LISTEN host '{host}' without TOKPROF_ALLOW_REMOTE_LISTEN=1; binding 127.0.0.1 instead"
+                    );
+                    host = "127.0.0.1".to_string();
                 }
+                Some((host, port))
             })
             .unwrap_or_else(|| ("127.0.0.1".to_string(), 0));
         Arc::new(Self {
@@ -556,8 +673,9 @@ impl Gateway {
         };
         if let Some(rest) = bare.strip_prefix("/azure/") {
             let (host, tail) = rest.split_once('/').unwrap_or((rest, ""));
-            if self.azure_hosts.contains(host)
-                || self.azure_suffixes.iter().any(|suf| host.ends_with(suf))
+            if crate::hardening::is_valid_hostname(host)
+                && (self.azure_hosts.contains(host)
+                    || self.azure_suffixes.iter().any(|suf| host.ends_with(suf)))
             {
                 let mut p = format!("/{tail}");
                 if let Some(q) = query_opt {
@@ -588,6 +706,13 @@ impl Gateway {
     }
 
     fn open_upstream(&self, scheme: &str, host: &str, port: u16) -> Result<UpstreamIo, String> {
+        if crate::hardening::is_blocked_metadata_host(host)
+            && std::env::var("TOKPROF_ALLOW_IMDS").ok().as_deref() != Some("1")
+        {
+            return Err(format!(
+                "refusing connection to cloud metadata host '{host}' (set TOKPROF_ALLOW_IMDS=1 to override)"
+            ));
+        }
         let timeout = Duration::from_secs(30);
         if scheme != "https" {
             let s = connect_tcp_timeout(host, port, timeout).map_err(|e| e.to_string())?;
@@ -679,6 +804,16 @@ impl Gateway {
     fn serve_one(self: &Arc<Self>, stream: &mut TcpStream) -> std::io::Result<bool> {
         let (raw_head, leftover) = read_head(stream, MAX_HEAD)?;
         let (first, headers, hd) = parse_head(&raw_head);
+        if hd.contains_key("__tokprof_duplicate_header_conflict") {
+            Self::respond(
+                stream,
+                400,
+                "Bad Request",
+                b"tokprof: conflicting duplicate Host headers rejected",
+                "text/plain",
+            )?;
+            return Ok(false);
+        }
         let mut parts = first.split(' ');
         let method = parts.next().unwrap_or("").to_string();
         let target = parts.next().unwrap_or("").to_string();
@@ -699,6 +834,8 @@ impl Gateway {
                 .map(|ts| (now - ts).max(0.0));
             let body = serde_json::to_vec(&json!({
                 "ok": true,
+                "service": "tokprof",
+                "pid": std::process::id(),
                 "last_request_age_s": age,
                 "requests": self.stats.requests.load(Ordering::SeqCst),
                 "recorded": self.stats.recorded.load(Ordering::SeqCst),
@@ -725,14 +862,20 @@ impl Gateway {
             || target == "/v1/logs")
             && method == "POST"
         {
-            let raw_body = read_request_body(stream, &hd, &leftover)?;
-            if self.ingest_token.is_some()
-                && target.starts_with("/__tokprof/otlp")
-                && !self.valid_token(hd.get("x-tokprof-token").map(|s| s.as_str()))
-            {
-                Self::respond(stream, 403, "Forbidden", b"tokprof: bad ingest token", "text/plain")?;
-                return Ok(false);
+            if self.ingest_token.is_some() {
+                let bearer_tok = hd
+                    .get("authorization")
+                    .and_then(|v| v.strip_prefix("Bearer ").or_else(|| v.strip_prefix("bearer ")));
+                let provided = hd
+                    .get("x-tokprof-token")
+                    .map(|s| s.as_str())
+                    .or(bearer_tok);
+                if !self.valid_token(provided) {
+                    Self::respond(stream, 403, "Forbidden", b"tokprof: bad ingest token", "text/plain")?;
+                    return Ok(false);
+                }
             }
+            let raw_body = read_request_body(stream, &hd, &leftover)?;
             let decoded = decode_content_encoding(&raw_body, hd.get("content-encoding").map(|s| s.as_str()));
             let text = String::from_utf8_lossy(&decoded);
             let opts = crate::appinsights::IngestOptions {
@@ -758,11 +901,11 @@ impl Gateway {
         }
 
         if target.starts_with("/__tokprof/ingest") && method == "POST" {
-            let body = read_request_body(stream, &hd, &leftover)?;
             if !self.valid_token(hd.get("x-tokprof-token").map(|s| s.as_str())) {
                 Self::respond(stream, 403, "Forbidden", b"tokprof: bad ingest token", "text/plain")?;
                 return Ok(false);
             }
+            let body = read_request_body(stream, &hd, &leftover)?;
             if let Ok(msg) = serde_json::from_slice::<Value>(&body) {
                 self.ingest_message(&msg);
             } else {
@@ -1010,11 +1153,23 @@ impl Gateway {
             hr
         };
 
+        let is_idempotent_method = matches!(method.as_str(), "GET" | "HEAD" | "OPTIONS");
         let mut head_res = send_and_read_head(&mut up);
         if head_res.is_err() && reused_upstream {
-            if let Ok(fresh) = self.open_upstream(&scheme, &host, port) {
-                up = fresh;
-                head_res = send_and_read_head(&mut up);
+            let safe_to_retry = is_idempotent_method
+                || matches!(
+                    head_res.as_ref().err().map(|e| e.kind()),
+                    Some(
+                        std::io::ErrorKind::BrokenPipe
+                            | std::io::ErrorKind::ConnectionReset
+                            | std::io::ErrorKind::UnexpectedEof
+                    )
+                );
+            if safe_to_retry {
+                if let Ok(fresh) = self.open_upstream(&scheme, &host, port) {
+                    up = fresh;
+                    head_res = send_and_read_head(&mut up);
+                }
             }
         }
 
@@ -1042,12 +1197,23 @@ impl Gateway {
                     .unwrap_or(false)
                     || sline.starts_with("HTTP/1.0");
 
+                let has_resp_te = rhd
+                    .get("transfer-encoding")
+                    .map(|t| t.to_ascii_lowercase().contains("chunked"))
+                    .unwrap_or(false);
                 let mut out_hdr = vec![sline];
                 for (k, v) in &rheaders {
                     let kl = k.to_ascii_lowercase();
-                    if !matches!(kl.as_str(), "connection" | "proxy-connection" | "keep-alive") {
-                        out_hdr.push(format!("{k}: {v}"));
+                    if matches!(
+                        kl.as_str(),
+                        "connection" | "proxy-connection" | "keep-alive" | "te" | "trailers"
+                    ) {
+                        continue;
                     }
+                    if has_resp_te && kl == "content-length" {
+                        continue;
+                    }
+                    out_hdr.push(format!("{k}: {v}"));
                 }
                 let has_explicit_end = method == "HEAD"
                     || matches!(status, Some(204 | 304))
@@ -1155,6 +1321,8 @@ impl Gateway {
                     Some(&verdict),
                     &host,
                     port,
+                    None,
+                    None,
                 );
             }
         }
@@ -1309,6 +1477,17 @@ impl Gateway {
             .get("error")
             .and_then(|v| v.as_str())
             .map(|s| s.to_string());
+        let pid = obj
+            .get("pid")
+            .and_then(|v| v.as_u64())
+            .and_then(|n| u32::try_from(n).ok())
+            .filter(|&n| n > 0);
+        let comm = obj
+            .get("comm")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string());
         self.record_call(
             &parsed,
             Some(&response),
@@ -1321,6 +1500,8 @@ impl Gateway {
             Some(&verdict),
             &host,
             port,
+            pid,
+            comm,
         );
     }
 
@@ -1338,6 +1519,8 @@ impl Gateway {
         verdict: Option<&Verdict>,
         host: &str,
         port: u16,
+        pid: Option<u32>,
+        comm: Option<String>,
     ) {
         let counter = get_counter(parsed.model.as_deref(), self.use_tiktoken);
         let bare_ep = target.split('?').next().unwrap_or(target);
@@ -1356,6 +1539,8 @@ impl Gateway {
             ts: Some(t0),
             include_text: None,
         });
+        rec.pid = pid;
+        rec.comm = comm;
         if let Some(v) = verdict {
             if !v.host_class.is_empty() {
                 rec.host_class = Some(v.host_class.clone());
@@ -1451,25 +1636,54 @@ impl GatewayServer {
                                 );
                                 let _ = stream.shutdown(std::net::Shutdown::Both);
                             } else if active_now + 2 >= worker_count {
-                                let gw_ovf = gw_accept.clone();
-                                if thread::Builder::new()
-                                    .name("tokprof-ovf".to_string())
-                                    .spawn(move || gw_ovf.handle_connection(stream))
-                                    .is_err()
-                                {
+                                let ovf_now = gw_accept.stats.overflow_threads.load(Ordering::Relaxed);
+                                if ovf_now >= MAX_OVERFLOW_THREADS {
                                     gw_accept.stats.dropped.fetch_add(1, Ordering::SeqCst);
+                                    let _ = Gateway::respond(
+                                        &mut stream,
+                                        503,
+                                        "Service Unavailable",
+                                        b"tokprof: gateway overflow cap reached",
+                                        "text/plain",
+                                    );
+                                    let _ = stream.shutdown(std::net::Shutdown::Both);
+                                } else {
+                                    let gw_ovf = gw_accept.clone();
+                                    gw_ovf.stats.overflow_threads.fetch_add(1, Ordering::SeqCst);
+                                    if thread::Builder::new()
+                                        .name("tokprof-ovf".to_string())
+                                        .spawn(move || {
+                                            gw_ovf.handle_connection(stream);
+                                            gw_ovf.stats.overflow_threads.fetch_sub(1, Ordering::SeqCst);
+                                        })
+                                        .is_err()
+                                    {
+                                        gw_accept.stats.overflow_threads.fetch_sub(1, Ordering::SeqCst);
+                                        gw_accept.stats.dropped.fetch_add(1, Ordering::SeqCst);
+                                    }
                                 }
                             } else if let Err(std::sync::mpsc::TrySendError::Full(s_full))
                             | Err(std::sync::mpsc::TrySendError::Disconnected(s_full)) =
                                 tx.try_send(stream)
                             {
-                                let gw_ovf = gw_accept.clone();
-                                if thread::Builder::new()
-                                    .name("tokprof-ovf".to_string())
-                                    .spawn(move || gw_ovf.handle_connection(s_full))
-                                    .is_err()
-                                {
+                                let ovf_now = gw_accept.stats.overflow_threads.load(Ordering::Relaxed);
+                                if ovf_now >= MAX_OVERFLOW_THREADS {
                                     gw_accept.stats.dropped.fetch_add(1, Ordering::SeqCst);
+                                    let _ = s_full.shutdown(std::net::Shutdown::Both);
+                                } else {
+                                    let gw_ovf = gw_accept.clone();
+                                    gw_ovf.stats.overflow_threads.fetch_add(1, Ordering::SeqCst);
+                                    if thread::Builder::new()
+                                        .name("tokprof-ovf".to_string())
+                                        .spawn(move || {
+                                            gw_ovf.handle_connection(s_full);
+                                            gw_ovf.stats.overflow_threads.fetch_sub(1, Ordering::SeqCst);
+                                        })
+                                        .is_err()
+                                    {
+                                        gw_accept.stats.overflow_threads.fetch_sub(1, Ordering::SeqCst);
+                                        gw_accept.stats.dropped.fetch_add(1, Ordering::SeqCst);
+                                    }
                                 }
                             }
                         }

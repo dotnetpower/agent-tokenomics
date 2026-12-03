@@ -136,22 +136,35 @@ func (t *Tap) attachSyscalls() error {
 }
 
 // Watch makes the probes look at one process.
-func (t *Tap) Watch(pid int) { _ = t.objs.Watched.Put(uint32(pid), uint8(1)) }
+func (t *Tap) Watch(pid int) error {
+	return t.objs.Watched.Put(uint32(pid), uint8(1))
+}
 
 // WatchCgroup makes the probes look at every process in a container cgroup (including short-lived docker exec children).
-func (t *Tap) WatchCgroup(cgroupID uint64) {
+func (t *Tap) WatchCgroup(cgroupID uint64) error {
 	if cgroupID != 0 {
-		_ = t.objs.WatchedCgroups.Put(cgroupID, uint8(1))
+		return t.objs.WatchedCgroups.Put(cgroupID, uint8(1))
 	}
+	return nil
+}
+
+// UnwatchCgroup stops watching a container cgroup once all its tracked processes exit.
+func (t *Tap) UnwatchCgroup(cgroupID uint64) error {
+	if cgroupID != 0 {
+		return t.objs.WatchedCgroups.Delete(cgroupID)
+	}
+	return nil
 }
 
 // Unwatch stops looking at a process (used after it exits).
-func (t *Tap) Unwatch(pid int) { _ = t.objs.Watched.Delete(uint32(pid)) }
+func (t *Tap) Unwatch(pid int) error {
+	return t.objs.Watched.Delete(uint32(pid))
+}
 
 // ClearPlain forgets that a socket carries an HTTP exchange, so its next write is judged afresh.
-func (t *Tap) ClearPlain(pid uint32, fd uint32) {
+func (t *Tap) ClearPlain(pid uint32, fd uint32) error {
 	type plainKey struct{ Pid, Fd uint32 }
-	_ = t.objs.PlainConns.Delete(plainKey{pid, fd})
+	return t.objs.PlainConns.Delete(plainKey{pid, fd})
 }
 
 func (t *Tap) inodeKey(path string) string {
@@ -248,6 +261,29 @@ func (t *Tap) attachFile(pid int, pr inspect.Provider) ([]link.Link, error) {
 		if len(ls) == 0 {
 			return nil, errors.New("no attachable Go crypto/tls symbols")
 		}
+		return ls, nil
+	}
+	if pr.Kind == "rustls" {
+		wAddr := pr.Addresses[inspect.RustlsWriteKey]
+		rAddr := pr.Addresses[inspect.RustlsReadKey]
+		if wAddr == 0 || rAddr == 0 {
+			return nil, errors.New("no attachable rustls symbols")
+		}
+		upW, err := ex.Uprobe("", t.objs.RustlsWriteEnter, &link.UprobeOptions{PID: pid, Address: wAddr})
+		if err != nil {
+			return fail(fmt.Errorf("uprobe rustls write in %s: %w", pr.File, err))
+		}
+		ls = append(ls, upW)
+		urW, err := ex.Uretprobe("", t.objs.RustlsWriteLeave, &link.UprobeOptions{PID: pid, Address: wAddr})
+		if err != nil {
+			return fail(fmt.Errorf("uretprobe rustls write in %s: %w", pr.File, err))
+		}
+		ls = append(ls, urW)
+		upR, err := ex.Uprobe("", t.objs.RustlsReadEnter, &link.UprobeOptions{PID: pid, Address: rAddr})
+		if err != nil {
+			return fail(fmt.Errorf("uprobe rustls read in %s: %w", pr.File, err))
+		}
+		ls = append(ls, upR)
 		return ls, nil
 	}
 	for _, sym := range pr.Syms {

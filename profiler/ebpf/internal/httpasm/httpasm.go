@@ -115,6 +115,7 @@ func (a *Assembler) Feed(pid uint32, comm string, ssl uint64, dir int, data []by
 				}
 				if !first {
 					delete(a.conns, oldestKey)
+					a.Stats.Incomplete++
 				}
 			}
 		}
@@ -175,20 +176,35 @@ func (a *Assembler) Feed(pid uint32, comm string, ssl uint64, dir int, data []by
 		return
 	}
 	if !c.reading {
-		if bytes.HasPrefix(data, []byte("HTTP/1.1 100")) && bytes.HasSuffix(data, []byte("\r\n\r\n")) {
-			return // interim "100 Continue"; the real response follows
-		}
 		c.reading = true
 		c.firstResp = now
 	}
 	if len(c.rbuf)+len(data) > maxBuf {
+		c.rDamaged = true
 		a.flush(k, c)
 		return
 	}
 	c.rbuf = append(c.rbuf, data...)
+	c.rbuf = skipInterim1xx(c.rbuf)
+	if len(c.rbuf) == 0 {
+		c.reading = false
+		return
+	}
 	if connResponseComplete(c) {
 		a.flush(k, c)
 	}
+}
+
+// skipInterim1xx strips any leading complete HTTP/1.x 1xx interim responses (100 Continue, 103 Early Hints, etc.).
+func skipInterim1xx(buf []byte) []byte {
+	for len(buf) >= 12 && bytes.HasPrefix(buf, []byte("HTTP/1.")) && buf[8] == ' ' && buf[9] == '1' && buf[10] >= '0' && buf[10] <= '9' && buf[11] >= '0' && buf[11] <= '9' {
+		end := bytes.Index(buf, []byte("\r\n\r\n"))
+		if end < 0 {
+			break
+		}
+		buf = buf[end+4:]
+	}
+	return buf
 }
 
 // MarkDamaged records that a chunk was cut short by the capture limit, so the
@@ -206,6 +222,11 @@ func (a *Assembler) MarkDamaged(pid uint32, ssl uint64, dir int) {
 // Sweep flushes exchanges whose response went quiet and forgets stale connections.
 func (a *Assembler) Sweep(now time.Time) {
 	for k, c := range a.conns {
+		if c.h2 != nil {
+			if expired := c.h2.sweepStreams(now, connStaleAt); expired > 0 {
+				a.Stats.Incomplete += expired
+			}
+		}
 		if c.reading && now.Sub(c.lastAt) >= a.idle {
 			a.flush(k, c)
 		}
@@ -540,7 +561,7 @@ func decodeBody(h header, body []byte) ([]byte, bool) {
 	return out, complete
 }
 
-// decodeEncoded applies a content-encoding; ok is false when the encoding cannot be decoded.
+// decodeEncoded applies a content-encoding; ok is false when the encoding cannot be decoded or exceeds maxDecoded.
 func decodeEncoded(body []byte, enc string) ([]byte, bool) {
 	switch strings.TrimSpace(enc) {
 	case "", "identity":
@@ -550,17 +571,23 @@ func decodeEncoded(body []byte, enc string) ([]byte, bool) {
 		if err != nil {
 			return nil, false
 		}
-		out, _ := io.ReadAll(io.LimitReader(r, maxDecoded))
+		out, readErr := io.ReadAll(io.LimitReader(r, maxDecoded+1))
 		_ = r.Close()
+		if readErr != nil || len(out) > maxDecoded {
+			return nil, false
+		}
 		return out, true
 	case "deflate":
 		fr := flate.NewReader(bytes.NewReader(body))
-		out, _ := io.ReadAll(io.LimitReader(fr, maxDecoded))
+		out, readErr := io.ReadAll(io.LimitReader(fr, maxDecoded+1))
 		_ = fr.Close()
+		if readErr != nil || len(out) > maxDecoded {
+			return nil, false
+		}
 		return out, true
 	case "br":
-		out, err := io.ReadAll(io.LimitReader(brotli.NewReader(bytes.NewReader(body)), maxDecoded))
-		if err != nil {
+		out, err := io.ReadAll(io.LimitReader(brotli.NewReader(bytes.NewReader(body)), maxDecoded+1))
+		if err != nil || len(out) > maxDecoded {
 			return nil, false
 		}
 		return out, true
@@ -569,7 +596,7 @@ func decodeEncoded(body []byte, enc string) ([]byte, bool) {
 			out, err := sharedZstdDec.DecodeAll(body, make([]byte, 0, len(body)*2))
 			if err == nil {
 				if len(out) > maxDecoded {
-					out = out[:maxDecoded]
+					return nil, false
 				}
 				return out, true
 			}
@@ -579,8 +606,8 @@ func decodeEncoded(body []byte, enc string) ([]byte, bool) {
 			return nil, false
 		}
 		defer zr.Close()
-		out, err := io.ReadAll(io.LimitReader(zr, maxDecoded))
-		if err != nil {
+		out, err := io.ReadAll(io.LimitReader(zr, maxDecoded+1))
+		if err != nil || len(out) > maxDecoded {
 			return nil, false
 		}
 		return out, true

@@ -29,14 +29,16 @@ var (
 )
 
 const (
-	GoTLSWriteSym = "crypto/tls.(*Conn).Write"
-	GoTLSReadSym  = "crypto/tls.(*Conn).Read"
+	GoTLSWriteSym  = "crypto/tls.(*Conn).Write"
+	GoTLSReadSym   = "crypto/tls.(*Conn).Read"
+	RustlsWriteKey = "rustls:write"
+	RustlsReadKey  = "rustls:read"
 )
 
 // Provider describes one mapped ELF file that defines TLS entry points.
 type Provider struct {
 	File       string              `json:"file"`
-	Kind       string              `json:"kind"` // "exported" (dynsym) | "local" (symtab) | "go-tls" (Go crypto/tls)
+	Kind       string              `json:"kind"` // "exported" (dynsym) | "local" (symtab) | "go-tls" | "rustls"
 	Syms       []string            `json:"symbols"`
 	Addresses  map[string]uint64   `json:"addresses,omitempty"`
 	RetOffsets map[string][]uint64 `json:"ret_offsets,omitempty"`
@@ -120,13 +122,23 @@ func (s *Scanner) PIDs() []int {
 	return pids
 }
 
-// Signature is a cheap fingerprint (name and executable) that changes when a
+// Signature is a cheap fingerprint (name, executable, and kernel start time) that changes when a
 // forked child execs into another program or a PID is reused.
 func (s *Scanner) Signature(pid int) string {
 	base := filepath.Join(s.procRoot, strconv.Itoa(pid))
 	comm, _ := os.ReadFile(filepath.Join(base, "comm"))
 	exe, _ := os.Readlink(filepath.Join(base, "exe"))
-	return strings.TrimSpace(string(comm)) + "|" + exe
+	startTime := ""
+	if stat, err := os.ReadFile(filepath.Join(base, "stat")); err == nil {
+		if idx := strings.LastIndexByte(string(stat), ')'); idx >= 0 && idx+2 < len(stat) {
+			fields := strings.Fields(string(stat[idx+2:]))
+			// Field 22 (starttime) is index 19 after the closing ')' (field 2).
+			if len(fields) > 19 {
+				startTime = fields[19]
+			}
+		}
+	}
+	return strings.TrimSpace(string(comm)) + "|" + exe + "|" + startTime
 }
 
 // Process inspects one PID.
@@ -327,6 +339,7 @@ func inspectFile(path string) *fileInfo {
 		}
 	}
 	var goWrite, goRead *elf.Symbol
+	var rustlsWriteNonBuf, rustlsWriteFallback, rustlsRead *elf.Symbol
 	if sym, err := ef.Symbols(); err == nil {
 		for i := range sym {
 			s := &sym[i]
@@ -337,6 +350,16 @@ func inspectFile(path string) *fileInfo {
 			}
 			if fi.altTLS == "" {
 				fi.altTLS = classifyAltTLSSymbol(s.Name)
+			}
+			if s.Section != elf.SHN_UNDEF && elf.ST_TYPE(s.Info) == elf.STT_FUNC {
+				switch {
+				case isRustlsWriteNonBuf(s.Name):
+					rustlsWriteNonBuf = s
+				case isRustlsWriteFallback(s.Name):
+					rustlsWriteFallback = s
+				case isRustlsRead(s.Name):
+					rustlsRead = s
+				}
 			}
 			switch s.Name {
 			case GoTLSWriteSym:
@@ -365,6 +388,25 @@ func inspectFile(path string) *fileInfo {
 				Syms:       []string{GoTLSWriteSym, GoTLSReadSym},
 				Addresses:  map[string]uint64{GoTLSWriteSym: wAddr, GoTLSReadSym: rAddr},
 				RetOffsets: map[string][]uint64{GoTLSWriteSym: wRets, GoTLSReadSym: rRets},
+			}
+		}
+	}
+	rustlsWrite := rustlsWriteNonBuf
+	if rustlsWrite == nil {
+		rustlsWrite = rustlsWriteFallback
+	}
+	if fi.provider == nil && found["SSL_write"] == "" && rustlsWrite != nil && rustlsRead != nil {
+		wAddr := fileOffset(ef, rustlsWrite.Value)
+		rAddr := fileOffset(ef, rustlsRead.Value)
+		if wAddr > 0 && rAddr > 0 {
+			fi.provider = &Provider{
+				File: path,
+				Kind: "rustls",
+				Syms: []string{rustlsWrite.Name, rustlsRead.Name},
+				Addresses: map[string]uint64{
+					RustlsWriteKey: wAddr,
+					RustlsReadKey:  rAddr,
+				},
 			}
 		}
 	}
@@ -474,6 +516,30 @@ func isTLS(name string) bool {
 		}
 	}
 	return false
+}
+
+func isRustlsCommonState(name string) bool {
+	return strings.Contains(name, "rustls") &&
+		strings.Contains(name, "common_state") &&
+		strings.Contains(name, "CommonState")
+}
+
+func isRustlsWriteNonBuf(name string) bool {
+	return isRustlsCommonState(name) &&
+		(strings.HasSuffix(name, "24send_plain_non_buffering") ||
+			strings.Contains(name, "24send_plain_non_buffering17h"))
+}
+
+func isRustlsWriteFallback(name string) bool {
+	return isRustlsCommonState(name) &&
+		(strings.HasSuffix(name, "10send_plain") ||
+			strings.Contains(name, "10send_plain17h"))
+}
+
+func isRustlsRead(name string) bool {
+	return isRustlsCommonState(name) &&
+		(strings.HasSuffix(name, "23take_received_plaintext") ||
+			strings.Contains(name, "23take_received_plaintext17h"))
 }
 
 func classifyAltTLSSymbol(name string) string {

@@ -83,6 +83,7 @@ func runTrace(args []string) {
 	ignorePID := fs.Uint("ignore-pid", 0, "PID to ignore (used by the Python gateway so its own outbound traffic is not recorded twice)")
 	crashAfter := fs.Duration("crash-after", 0, "testing only: SIGKILL this process after the delay, to check that the kernel removes the probes")
 	noPlain := fs.Bool("no-plain", false, "only observe TLS libraries; skip the syscall probes for cleartext HTTP")
+	noContent := fs.Bool("no-content", false, "omit plaintext request/response bodies from helper stdout JSON")
 	debugUnmatched := fs.Bool("debug-unmatched", false, "testing only: log the first bytes of writes that do not start an HTTP POST")
 	debug := fs.Bool("debug", false, "print the full eBPF verifier log when the program fails to load")
 	verbose := fs.Bool("verbose", false, "log connections that were ignored and why")
@@ -123,17 +124,29 @@ func runTrace(args []string) {
 	}
 	out := bufio.NewWriter(os.Stdout)
 	enc := json.NewEncoder(out)
+	procComm := func(pid uint32, fallback string) string {
+		if b, err := os.ReadFile(fmt.Sprintf("/proc/%d/comm", pid)); err == nil {
+			if name := strings.TrimSpace(string(b)); name != "" {
+				return name
+			}
+		}
+		return fallback
+	}
 	asm := httpasm.New(func(e httpasm.Exchange) {
+		reqBody, respBody := e.Request, e.Response
+		if *noContent {
+			reqBody, respBody = "", ""
+		}
 		_ = enc.Encode(outLine{
-			Source: "ebpf", TS: float64(e.Time.UnixNano()) / 1e9, PID: e.PID, Comm: e.Comm, Host: e.Host, Path: e.Path,
-			Request: e.Request, Response: e.Response, SSE: e.SSE, Status: e.Status, TTFBMs: e.TTFBMs, Latency: e.LatencyMs,
+			Source: "ebpf", TS: float64(e.Time.UnixNano()) / 1e9, PID: e.PID, Comm: procComm(e.PID, e.Comm), Host: e.Host, Path: e.Path,
+			Request: reqBody, Response: respBody, SSE: e.SSE, Status: e.Status, TTFBMs: e.TTFBMs, Latency: e.LatencyMs,
 		})
 		_ = out.Flush()
 	}, *idle)
 
 	asm.OnDone = func(pid uint32, ssl uint64) {
 		if ssl&tap.PlainFlag != 0 {
-			t.ClearPlain(pid, uint32(ssl&0xffffffff))
+			_ = t.ClearPlain(pid, uint32(ssl&0xffffffff))
 		}
 	}
 	if *verbose {
@@ -180,12 +193,14 @@ func runTrace(args []string) {
 	scanner := inspect.NewScanner("/proc")
 	self := os.Getpid()
 	type pidState struct {
-		sig     string
-		tries   int
-		done    bool
-		watched bool // plain-HTTP syscall probes look at this process
+		sig      string
+		tries    int
+		done     bool
+		watched  bool // plain-HTTP syscall probes look at this process
+		cgroupID uint64
 	}
 	states := map[int]*pidState{}
+	cgroupRefs := map[uint64]int{}
 	maxTries := maxAttachTries
 	if sel.all {
 		maxTries = 10
@@ -215,8 +230,18 @@ func runTrace(args []string) {
 				continue
 			}
 			if !sel.all && !st.watched {
-				t.Watch(pid)
-				t.WatchCgroup(p.CgroupID)
+				if err := t.Watch(pid); err != nil && *verbose {
+					logf("watch pid %d failed: %v", pid, err)
+				}
+				if p.CgroupID != 0 {
+					if cgroupRefs[p.CgroupID] == 0 {
+						if err := t.WatchCgroup(p.CgroupID); err != nil && *verbose {
+							logf("watch cgroup %d failed: %v", p.CgroupID, err)
+						}
+					}
+					cgroupRefs[p.CgroupID]++
+					st.cgroupID = p.CgroupID
+				}
 				st.watched = true
 			}
 			if p.Attach != "yes" {
@@ -251,10 +276,17 @@ func runTrace(args []string) {
 				st.done = true // re-checked every few scans for libraries loaded later
 			}
 		}
-		for pid := range states {
+		for pid, st := range states {
 			if !live[pid] {
 				t.Detach(pid)
-				t.Unwatch(pid)
+				_ = t.Unwatch(pid)
+				if st.cgroupID != 0 {
+					cgroupRefs[st.cgroupID]--
+					if cgroupRefs[st.cgroupID] <= 0 {
+						delete(cgroupRefs, st.cgroupID)
+						_ = t.UnwatchCgroup(st.cgroupID)
+					}
+				}
 				asm.ForgetPID(uint32(pid))
 				delete(states, pid)
 			}

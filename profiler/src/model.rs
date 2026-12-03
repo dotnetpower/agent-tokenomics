@@ -3,6 +3,20 @@ use serde_json::{Map, Value};
 
 pub const SCHEMA_VERSION: u32 = 1;
 
+fn parse_finite_i64(f: f64) -> Option<i64> {
+    if !f.is_finite() {
+        return None;
+    }
+    let r = f.round();
+    if r >= i64::MAX as f64 {
+        Some(i64::MAX)
+    } else if r <= i64::MIN as f64 {
+        Some(i64::MIN)
+    } else {
+        Some(r as i64)
+    }
+}
+
 fn de_i64_flex<'de, D>(deserializer: D) -> Result<i64, D::Error>
 where
     D: Deserializer<'de>,
@@ -11,11 +25,23 @@ where
     match v {
         Value::Number(n) => Ok(n
             .as_i64()
-            .or_else(|| n.as_f64().map(|f| f.round() as i64))
+            .or_else(|| n.as_f64().and_then(parse_finite_i64))
             .unwrap_or(0)),
-        Value::String(s) => Ok(s.trim().parse::<f64>().map(|f| f.round() as i64).unwrap_or(0)),
+        Value::String(s) => Ok(s
+            .trim()
+            .parse::<f64>()
+            .ok()
+            .and_then(parse_finite_i64)
+            .unwrap_or(0)),
         _ => Ok(0),
     }
+}
+
+fn de_nonneg_i64_flex<'de, D>(deserializer: D) -> Result<i64, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Ok(de_i64_flex(deserializer)?.max(0))
 }
 
 fn de_opt_i64_flex<'de, D>(deserializer: D) -> Result<Option<i64>, D::Error>
@@ -28,8 +54,8 @@ where
     };
     match val {
         Value::Null => Ok(None),
-        Value::Number(n) => Ok(n.as_i64().or_else(|| n.as_f64().map(|f| f.round() as i64))),
-        Value::String(s) => Ok(s.trim().parse::<f64>().ok().map(|f| f.round() as i64)),
+        Value::Number(n) => Ok(n.as_i64().or_else(|| n.as_f64().and_then(parse_finite_i64))),
+        Value::String(s) => Ok(s.trim().parse::<f64>().ok().and_then(parse_finite_i64)),
         _ => Ok(None),
     }
 }
@@ -42,7 +68,11 @@ where
     match v {
         Value::Number(n) => Ok(n
             .as_u64()
-            .or_else(|| n.as_f64().map(|f| f.max(0.0).round() as u64))
+            .or_else(|| {
+                n.as_f64()
+                    .filter(|f| f.is_finite() && *f >= 0.0)
+                    .map(|f| f.round().min(u64::MAX as f64) as u64)
+            })
             .unwrap_or(0) as usize),
         _ => Ok(0),
     }
@@ -115,7 +145,7 @@ impl RawSegment {
 pub struct Segment {
     #[serde(default)]
     pub kind: String,
-    #[serde(default, deserialize_with = "de_i64_flex")]
+    #[serde(default, deserialize_with = "de_nonneg_i64_flex")]
     pub tokens: i64,
     #[serde(default, deserialize_with = "de_usize_flex")]
     pub chars: usize,
@@ -228,7 +258,7 @@ pub struct CallRecord {
     pub usage: Map<String, Value>,
     #[serde(default)]
     pub segments: Vec<Segment>,
-    #[serde(default, deserialize_with = "de_i64_flex")]
+    #[serde(default, deserialize_with = "de_nonneg_i64_flex")]
     pub est_input: i64,
     #[serde(default, deserialize_with = "de_opt_i64_flex")]
     pub residual: Option<i64>,
@@ -244,6 +274,10 @@ pub struct CallRecord {
     pub response_text: Option<String>,
     #[serde(default)]
     pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pid: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comm: Option<String>,
 }
 
 fn default_version() -> u32 {

@@ -401,7 +401,9 @@ fn percent_decode(s: &str) -> String {
 
 pub fn model_from_path(path: &str) -> Option<String> {
     let np = normalize_path_slice(path);
-    if let Some((_, rest)) = np.split_once("/deployments/") {
+    let lower_np = np.to_ascii_lowercase();
+    if let Some(idx) = lower_np.find("/deployments/") {
+        let rest = &np[idx + "/deployments/".len()..];
         if let Some((seg, _)) = rest.split_once('/') {
             if !seg.is_empty() {
                 return Some(if seg.contains('%') {
@@ -418,7 +420,8 @@ pub fn model_from_path(path: &str) -> Option<String> {
             });
         }
     }
-    if let Some((_, rest)) = np.split_once("/models/") {
+    if let Some(idx) = lower_np.find("/models/") {
+        let rest = &np[idx + "/models/".len()..];
         let seg = rest.split(['/', ':', '?']).next().unwrap_or("");
         if !seg.is_empty() {
             return Some(if seg.contains('%') {
@@ -428,10 +431,9 @@ pub fn model_from_path(path: &str) -> Option<String> {
             });
         }
     }
-    if !np.contains("/model/")
-        && !np.to_ascii_lowercase().contains("/deployments/")
-        && !np.to_ascii_lowercase().contains("/models/")
-        && !np.to_ascii_lowercase().contains("/model/")
+    if !lower_np.contains("/model/")
+        && !lower_np.contains("/deployments/")
+        && !lower_np.contains("/models/")
     {
         return None;
     }
@@ -788,6 +790,21 @@ fn response_objects(text: &str, sse: bool) -> Vec<Map<String, Value>> {
         .collect()
 }
 
+fn response_has_llm_shape(text: &str, sse: bool) -> bool {
+    for o in response_objects(text, sse) {
+        if o.get("choices").and_then(|v| v.as_array()).is_some()
+            || o.get("candidates").and_then(|v| v.as_array()).is_some()
+            || o.get("generated_text").and_then(|v| v.as_str()).is_some()
+            || o.get("object")
+                .and_then(|v| v.as_str())
+                .is_some_and(|s| s.contains("completion") || s.contains("response"))
+        {
+            return true;
+        }
+    }
+    false
+}
+
 pub fn response_evidence(text: &str, sse: bool) -> Option<&'static str> {
     for o in response_objects(text, sse) {
         if let Some(u) = o.get("usage").and_then(|v| v.as_object()) {
@@ -1094,8 +1111,11 @@ impl Detector {
         let cfg = config.unwrap_or_else(DetectConfig::from_env);
         let mut path_rx = Vec::new();
         for p in &cfg.paths {
-            if let Ok(rx) = Regex::new(&format!("(?i){p}")) {
-                path_rx.push(rx);
+            match Regex::new(&format!("(?i){p}")) {
+                Ok(rx) => path_rx.push(rx),
+                Err(e) => {
+                    eprintln!("tokprof: warning: ignoring invalid path regex '{p}': {e}");
+                }
             }
         }
         Self {
@@ -1243,10 +1263,22 @@ impl Detector {
             }
             return None;
         };
+        // Avoid double-counting local app wrapper APIs (e.g. loopback /chat/question-form
+        // forwarding a user's `prompt` and returning nested LLM `usage` without model/choices).
+        if v.api.as_deref() == Some(COMPLETIONS)
+            && v.host_class == "loopback"
+            && v.model_hint.is_none()
+            && v.score <= 30
+            && ev_str == "response has token usage"
+            && !response_has_llm_shape(text, sse)
+        {
+            return None;
+        }
         v.evidence.push(ev_str.to_string());
         v.score += 40;
         v.llm = true;
         v.candidate = false;
+        v.reject = None;
         Some(ev_str.to_string())
     }
 
@@ -1272,7 +1304,9 @@ impl Detector {
         });
         ep.calls += 1;
         if let Some(ref a) = v.api {
-            *ep.apis.entry(a.clone()).or_insert(0) += 1;
+            if ep.apis.len() < 16 || ep.apis.contains_key(a) {
+                *ep.apis.entry(a.clone()).or_insert(0) += 1;
+            }
         }
         let np = normalize_path(path);
         if ep.paths.len() < 8 || ep.paths.contains_key(&np) {

@@ -23,6 +23,7 @@ pub struct IngestStats {
     pub tier1_full_calls: usize,
     pub tier2_usage_only_calls: usize,
     pub lossless_chunk_calls: usize,
+    pub incomplete_chunks: usize,
     pub truncated_repaired_calls: usize,
     pub sampled_calls: usize,
     pub max_item_count: i64,
@@ -62,8 +63,14 @@ pub struct IngestOptions {
 
 impl Default for IngestOptions {
     fn default() -> Self {
+        let salt = if std::env::var("TOKPROF_RANDOM_SALT").ok().as_deref() == Some("1") {
+            let bytes: [u8; 16] = rand::random();
+            bytes.to_vec()
+        } else {
+            b"tokprof-az".to_vec()
+        };
         Self {
-            salt: b"tokprof-az".to_vec(),
+            salt,
             components: HashMap::new(),
             use_tiktoken: true,
             include_text: None,
@@ -275,28 +282,28 @@ pub fn build_app_insights_kql_ext(
         ));
     }
     if let Some(cv) = conv_filter.map(|s| s.trim()).filter(|s| !s.is_empty()) {
-        let safe = cv.replace('\'', "");
+        let safe = crate::hardening::escape_kql_string(cv);
         filters.push_str(&format!(
             "\n| where OperationId == '{safe}' or tostring(Properties['gen_ai.conversation.id']) == '{safe}' or tostring(Properties['session.id']) == '{safe}'"
         ));
     }
     if let Some(cm) = comm_filter.map(|s| s.trim()).filter(|s| !s.is_empty()) {
-        let safe = cm.replace('\'', "");
+        let safe = crate::hardening::escape_kql_string(cm);
         filters.push_str(&format!(
             "\n| where AppRoleName has '{safe}' or Name has '{safe}' or Target has '{safe}'"
         ));
     }
-    let lim_clause = limit
-        .filter(|&n| n > 0)
-        .map(|n| format!("\n| take {n}"))
-        .unwrap_or_default();
+    let order_clause = match limit.filter(|&n| n > 0) {
+        Some(n) => format!("\n| top {n} by TimeGenerated desc\n| order by TimeGenerated asc"),
+        None => "\n| order by TimeGenerated asc".to_string(),
+    };
     format!(
         "union isfuzzy=true \
         (AppDependencies | where TimeGenerated > ago({dur}) | project TimeGenerated, IngestionTime=tostring(ingestion_time()), RecordKind='dependency', OperationId=tostring(OperationId), SpanId=tostring(Id), ParentId=tostring(ParentId), Name=tostring(Name), Target=tostring(Target), ResultCode=tostring(ResultCode), DurationMs=todouble(DurationMs), Message='', Properties= todynamic(Properties), ItemCount=toint(coalesce(ItemCount, 1)), AppRoleName=tostring(AppRoleName)), \
         (AppTraces | where TimeGenerated > ago({dur}) | project TimeGenerated, IngestionTime=tostring(ingestion_time()), RecordKind='trace', OperationId=tostring(OperationId), SpanId='', ParentId=tostring(ParentId), Name='', Target='', ResultCode='', DurationMs=0.0, Message=tostring(Message), Properties=todynamic(Properties), ItemCount=toint(coalesce(ItemCount, 1)), AppRoleName=tostring(AppRoleName)), \
         (dependencies | where timestamp > ago({dur}) | project TimeGenerated=timestamp, IngestionTime=tostring(ingestion_time()), RecordKind='dependency', OperationId=tostring(operation_Id), SpanId=tostring(id), ParentId=tostring(operation_ParentId), Name=tostring(name), Target=tostring(target), ResultCode=tostring(resultCode), DurationMs=todouble(duration), Message='', Properties=todynamic(customDimensions), ItemCount=toint(coalesce(itemCount, 1)), AppRoleName=tostring(cloud_RoleName)), \
         (traces | where timestamp > ago({dur}) | project TimeGenerated=timestamp, IngestionTime=tostring(ingestion_time()), RecordKind='trace', OperationId=tostring(operation_Id), SpanId='', ParentId=tostring(operation_ParentId), Name='', Target='', ResultCode='', DurationMs=0.0, Message=tostring(message), Properties=todynamic(customDimensions), ItemCount=toint(coalesce(itemCount, 1)), AppRoleName=tostring(cloud_RoleName)) \
-        | where RecordKind == 'trace' or Name has_any ('chat', 'completions', 'responses', 'messages', 'openai', 'anthropic', 'invoke', 'generate') or Target has_any ('openai', 'anthropic', 'cognitiveservices', 'services.ai.azure.com', 'models.ai.azure.com') or isnotempty(tostring(Properties['gen_ai.system'])) or isnotempty(tostring(Properties['gen_ai.request.model'])) or isnotempty(tostring(Properties['llm.model_name'])) or Message startswith '[TOKPROF_'{filters}\n| order by TimeGenerated asc{lim_clause}"
+        | where RecordKind == 'trace' or Name has_any ('chat', 'completions', 'responses', 'messages', 'openai', 'anthropic', 'invoke', 'generate') or Target has_any ('openai', 'anthropic', 'cognitiveservices', 'services.ai.azure.com', 'models.ai.azure.com') or isnotempty(tostring(Properties['gen_ai.system'])) or isnotempty(tostring(Properties['gen_ai.request.model'])) or isnotempty(tostring(Properties['llm.model_name'])) or Message startswith '[TOKPROF_'{filters}{order_clause}"
     )
 }
 
@@ -326,26 +333,26 @@ pub fn build_dependencies_only_kql_ext(
         ));
     }
     if let Some(cv) = conv_filter.map(|s| s.trim()).filter(|s| !s.is_empty()) {
-        let safe = cv.replace('\'', "");
+        let safe = crate::hardening::escape_kql_string(cv);
         filters.push_str(&format!(
             "\n| where OperationId == '{safe}' or tostring(Properties['gen_ai.conversation.id']) == '{safe}' or tostring(Properties['session.id']) == '{safe}'"
         ));
     }
     if let Some(cm) = comm_filter.map(|s| s.trim()).filter(|s| !s.is_empty()) {
-        let safe = cm.replace('\'', "");
+        let safe = crate::hardening::escape_kql_string(cm);
         filters.push_str(&format!(
             "\n| where AppRoleName has '{safe}' or Name has '{safe}' or Target has '{safe}'"
         ));
     }
-    let lim_clause = limit
-        .filter(|&n| n > 0)
-        .map(|n| format!("\n| take {n}"))
-        .unwrap_or_default();
+    let order_clause = match limit.filter(|&n| n > 0) {
+        Some(n) => format!("\n| top {n} by TimeGenerated desc\n| order by TimeGenerated asc"),
+        None => "\n| order by TimeGenerated asc".to_string(),
+    };
     format!(
         "union isfuzzy=true \
         (AppDependencies | where TimeGenerated > ago({dur}) | project TimeGenerated, IngestionTime=tostring(ingestion_time()), RecordKind='dependency', OperationId=tostring(OperationId), SpanId=tostring(Id), ParentId=tostring(ParentId), Name=tostring(Name), Target=tostring(Target), ResultCode=tostring(ResultCode), DurationMs=todouble(DurationMs), Message='', Properties=todynamic(Properties), ItemCount=toint(coalesce(ItemCount, 1)), AppRoleName=tostring(AppRoleName)), \
         (dependencies | where timestamp > ago({dur}) | project TimeGenerated=timestamp, IngestionTime=tostring(ingestion_time()), RecordKind='dependency', OperationId=tostring(operation_Id), SpanId=tostring(id), ParentId=tostring(operation_ParentId), Name=tostring(name), Target=tostring(target), ResultCode=tostring(resultCode), DurationMs=todouble(duration), Message='', Properties=todynamic(customDimensions), ItemCount=toint(coalesce(itemCount, 1)), AppRoleName=tostring(cloud_RoleName)) \
-        | where Name has_any ('chat', 'completions', 'responses', 'messages', 'openai', 'anthropic', 'invoke', 'generate') or Target has_any ('openai', 'anthropic', 'cognitiveservices', 'services.ai.azure.com', 'models.ai.azure.com') or isnotempty(tostring(Properties['gen_ai.system'])) or isnotempty(tostring(Properties['gen_ai.request.model'])) or isnotempty(tostring(Properties['llm.model_name'])){filters}\n| order by TimeGenerated asc{lim_clause}"
+        | where Name has_any ('chat', 'completions', 'responses', 'messages', 'openai', 'anthropic', 'invoke', 'generate') or Target has_any ('openai', 'anthropic', 'cognitiveservices', 'services.ai.azure.com', 'models.ai.azure.com') or isnotempty(tostring(Properties['gen_ai.system'])) or isnotempty(tostring(Properties['gen_ai.request.model'])) or isnotempty(tostring(Properties['llm.model_name'])){filters}{order_clause}"
     )
 }
 
@@ -354,15 +361,11 @@ fn normalize_kql_timespan(spec: &str) -> String {
     if s.is_empty() {
         return "24h".to_string();
     }
-    let valid = s
-        .chars()
-        .all(|c| c.is_ascii_digit() || matches!(c, 's' | 'm' | 'h' | 'd'));
-    if valid && s.chars().next().map(|c| c.is_ascii_digit()).unwrap_or(false) {
-        if s.ends_with(|c: char| c.is_ascii_digit()) {
-            format!("{s}h")
-        } else {
-            s
-        }
+    if s.bytes().all(|b| b.is_ascii_digit()) && s.parse::<u64>().is_ok_and(|n| n > 0) {
+        return format!("{s}h");
+    }
+    if crate::hardening::is_valid_duration_expr(&s) {
+        s
     } else {
         "24h".to_string()
     }
@@ -1377,6 +1380,12 @@ fn try_decode_chunk_bridge(
     let mut out = Vec::new();
     for (cid, asm) in chunks_by_id {
         if asm.total == 0 || asm.parts.len() != asm.total {
+            stats.incomplete_chunks += 1;
+            eprintln!(
+                "tokprof: warning: incomplete chunk assembly '{cid}' ({}/{} chunks received); skipped",
+                asm.parts.len(),
+                asm.total
+            );
             continue;
         }
         let mut b64 = String::new();
@@ -1388,9 +1397,23 @@ fn try_decode_chunk_bridge(
         let Ok(compressed) = base64::engine::general_purpose::STANDARD.decode(b64.as_bytes()) else {
             continue;
         };
-        let mut dec = GzDecoder::new(&compressed[..]);
-        let mut json_str = String::new();
-        let payload_str = if dec.read_to_string(&mut json_str).is_ok() && !json_str.is_empty() {
+        const MAX_CHUNK_DECOMPRESSED_BYTES: u64 = 16 * 1024 * 1024;
+        let dec = GzDecoder::new(&compressed[..]);
+        let mut json_buf = Vec::new();
+        let read_ok = dec.take(MAX_CHUNK_DECOMPRESSED_BYTES + 1).read_to_end(&mut json_buf).is_ok();
+        if read_ok && (json_buf.len() as u64) > MAX_CHUNK_DECOMPRESSED_BYTES {
+            eprintln!(
+                "tokprof: warning: chunk bridge payload '{cid}' exceeded {} bytes decompressed cap; skipped",
+                MAX_CHUNK_DECOMPRESSED_BYTES
+            );
+            continue;
+        }
+        let json_str = if read_ok {
+            String::from_utf8(json_buf).unwrap_or_default()
+        } else {
+            String::new()
+        };
+        let payload_str = if !json_str.is_empty() {
             json_str
         } else {
             String::from_utf8_lossy(&compressed).into_owned()
@@ -1665,14 +1688,23 @@ fn handle_bridge_message_line(
     if let Some(rest) = trimmed.strip_prefix("[TOKPROF_CHUNK]") {
         if let Ok(obj) = serde_json::from_str::<Value>(rest.trim()) {
             let id = val_to_string(obj.get("id"));
-            let seq = val_to_i64(obj.get("seq")).unwrap_or(0) as usize;
-            let total = val_to_i64(obj.get("total")).unwrap_or(0) as usize;
+            let seq_opt = val_to_i64(obj.get("seq")).filter(|&v| v >= 0);
+            let total_opt = val_to_i64(obj.get("total")).filter(|&v| v > 0 && v <= 512);
             let data = val_to_string(obj.get("data"));
-            if !id.is_empty() && total > 0 && !data.is_empty() {
-                let entry = chunks_by_id.entry(id).or_default();
-                entry.total = total;
-                entry.parts.insert(seq, data);
-                return true;
+            if let (Some(seq_i), Some(total_i)) = (seq_opt, total_opt) {
+                let seq = seq_i as usize;
+                let total = total_i as usize;
+                if !id.is_empty() && seq < total && !data.is_empty() {
+                    let entry = chunks_by_id.entry(id).or_default();
+                    if entry.total == 0 {
+                        entry.total = total;
+                    } else if entry.total != total {
+                        // Reject conflicting chunk total on ID reuse to avoid mixing payloads.
+                        return false;
+                    }
+                    entry.parts.entry(seq).or_insert(data);
+                    return true;
+                }
             }
         }
     } else if let Some(rest) = trimmed.strip_prefix("[TOKPROF_EVENT]") {
@@ -1735,10 +1767,12 @@ pub fn parse_app_insights_payload(
 
     let mut direct_records: Vec<CallRecord> = Vec::new();
     let mut normalized_rows: Vec<NormalizedRow> = Vec::new();
-    if (trimmed.starts_with('{') || trimmed.starts_with('['))
-        && serde_json::from_str::<Value>(trimmed).is_ok()
-    {
-        let val = serde_json::from_str::<Value>(trimmed).unwrap();
+    let parsed_whole_json = if trimmed.starts_with('{') || trimmed.starts_with('[') {
+        serde_json::from_str::<Value>(trimmed).ok()
+    } else {
+        None
+    };
+    if let Some(val) = parsed_whole_json {
         stats.partial_error_warning = extract_partial_error(&val);
         let extracted = extract_normalized_rows_from_json_value(&val);
         stats.total_rows += extracted.len();
@@ -1879,12 +1913,16 @@ pub fn parse_app_insights_payload(
         }
     }
 
-    // Deduplicate dependency spans with identical (OperationId, SpanId) across multi-replica / APIM+SDK / retry exports
+    // Deduplicate dependency spans with identical (OperationId, SpanId, RecordKind) across multi-replica / APIM+SDK / retry exports
     let mut dep_rows: Vec<NormalizedRow> = Vec::with_capacity(raw_dep_rows.len());
-    let mut dep_idx_by_key: HashMap<(String, String), usize> = HashMap::new();
+    let mut dep_idx_by_key: HashMap<(String, String, String), usize> = HashMap::new();
     for nr in raw_dep_rows {
         if !nr.operation_id.is_empty() && !nr.span_id.is_empty() {
-            let key = (nr.operation_id.clone(), nr.span_id.clone());
+            let key = (
+                nr.operation_id.clone(),
+                nr.span_id.clone(),
+                nr.record_kind.clone(),
+            );
             if let Some(&existing_idx) = dep_idx_by_key.get(&key) {
                 stats.deduplicated_spans += 1;
                 let existing = &mut dep_rows[existing_idx];
@@ -2124,13 +2162,15 @@ fn build_record_from_span_and_events(
     );
     let cached_tok = val_to_i64(
         props
-            .get("gen_ai.usage.cached_tokens")
+            .get("gen_ai.usage.cache_read.input_tokens")
+            .or_else(|| props.get("gen_ai.usage.cached_tokens"))
             .or_else(|| props.get("gen_ai.usage.input_tokens_details.cached_tokens"))
             .or_else(|| props.get("gen_ai.usage.cache_read_input_tokens")),
     );
     let cache_write_tok = val_to_i64(
         props
-            .get("gen_ai.usage.cache_creation_input_tokens")
+            .get("gen_ai.usage.cache_creation.input_tokens")
+            .or_else(|| props.get("gen_ai.usage.cache_creation_input_tokens"))
             .or_else(|| props.get("gen_ai.usage.cache_write_tokens")),
     );
     let reasoning_tok = val_to_i64(
@@ -2260,6 +2300,7 @@ fn build_record_from_span_and_events(
                     tool_calls: tcs_names,
                     text: choice_texts.join("\n"),
                     has_usage: has_u,
+                    truncated: was_repaired,
                     error: None,
                 }
             };
@@ -2369,6 +2410,8 @@ fn build_record_from_span_and_events(
         } else {
             None
         },
+        pid: None,
+        comm: None,
     };
     stats.tier2_usage_only_calls += 1;
     Some(rec)
@@ -3039,7 +3082,8 @@ pub fn obtain_azure_bearer_token(explicit: Option<&str>, resource: &str) -> Resu
     if let Some(native_tok) = try_obtain_azure_env_or_imds_token(resource) {
         return Ok(native_tok);
     }
-    let out = Command::new("az")
+    const AZ_CLI_TIMEOUT: Duration = Duration::from_secs(20);
+    let mut child = Command::new("az")
         .args([
             "account",
             "get-access-token",
@@ -3051,11 +3095,36 @@ pub fn obtain_azure_bearer_token(explicit: Option<&str>, resource: &str) -> Resu
             "tsv",
         ])
         .stdin(Stdio::null())
+        .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .output()
+        .spawn()
         .map_err(|e| {
             format!("cannot execute `az` CLI ({e}); run in Azure Cloud Shell, run `az login`, or pass --token <BEARER_TOKEN>")
         })?;
+    let deadline = std::time::Instant::now() + AZ_CLI_TIMEOUT;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) => {
+                if std::time::Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(format!(
+                        "`az account get-access-token` timed out after {}s; check Azure CLI login or pass TOKPROF_AZURE_TOKEN",
+                        AZ_CLI_TIMEOUT.as_secs()
+                    ));
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Err(e) => {
+                let _ = child.kill();
+                return Err(format!("error waiting for `az` CLI: {e}"));
+            }
+        }
+    }
+    let out = child
+        .wait_with_output()
+        .map_err(|e| format!("failed reading `az` CLI output: {e}"))?;
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr);
         return Err(classify_azure_error(401, stderr.trim()));
@@ -3155,21 +3224,19 @@ pub fn query_azure_logs_with_resilience(
                 }
             }
             if is_result_set_too_large(status, &err_body) {
-                if let Some((kql_older, kql_newer)) = split_kql_window_halves(kql) {
-                    if let (Ok(b1), Ok(b2)) = (
-                        execute_query_with_retries(&full_url, bearer_token, &kql_older),
-                        execute_query_with_retries(&full_url, bearer_token, &kql_newer),
-                    ) {
-                        if let Some(merged) = merge_log_analytics_tables(&b1, &b2) {
-                            return Ok((merged, false));
-                        }
-                    }
+                if let Some(merged) =
+                    execute_window_split_recursive(&full_url, bearer_token, kql, 0)
+                {
+                    return Ok((merged, false));
                 }
-                if !kql.contains("| take ") {
+                if !kql.contains("| take ") && !kql.contains("| top ") {
                     let capped_kql = format!("{kql}\n| take 20000");
                     if let Ok(capped_body) =
                         execute_query_with_retries(&full_url, bearer_token, &capped_kql)
                     {
+                        eprintln!(
+                            "tokprof: WARNING: Log Analytics query capped at 20,000 rows due to ResponsePayloadTooLarge; results may be truncated (narrow --since or pass --usage-only)"
+                        );
                         return Ok((capped_body, false));
                     }
                 }
@@ -3219,6 +3286,33 @@ fn split_kql_window_halves(kql: &str) -> Option<(String, String)> {
 fn merge_log_analytics_tables(b1: &str, b2: &str) -> Option<String> {
     let mut v1: Value = serde_json::from_str(b1).ok()?;
     let v2: Value = serde_json::from_str(b2).ok()?;
+    let cols1: Vec<String> = v1
+        .get("tables")
+        .and_then(|t| t.as_array())
+        .and_then(|a| a.first())
+        .and_then(|t0| t0.get("columns"))
+        .and_then(|c| c.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|col| col.get("name").and_then(|n| n.as_str()).map(String::from))
+                .collect()
+        })
+        .unwrap_or_default();
+    let cols2: Vec<String> = v2
+        .get("tables")
+        .and_then(|t| t.as_array())
+        .and_then(|a| a.first())
+        .and_then(|t0| t0.get("columns"))
+        .and_then(|c| c.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|col| col.get("name").and_then(|n| n.as_str()).map(String::from))
+                .collect()
+        })
+        .unwrap_or_default();
+    if !cols1.is_empty() && !cols2.is_empty() && cols1 != cols2 {
+        return None;
+    }
     let r2 = v2
         .get("tables")
         .and_then(|t| t.as_array())
@@ -3234,6 +3328,42 @@ fn merge_log_analytics_tables(b1: &str, b2: &str) -> Option<String> {
         .and_then(|r| r.as_array_mut())?;
     rows1.extend(r2);
     serde_json::to_string(&v1).ok()
+}
+
+const MAX_WINDOW_SPLIT_DEPTH: usize = 4;
+
+fn execute_window_split_recursive(
+    full_url: &str,
+    bearer_token: &str,
+    kql: &str,
+    depth: usize,
+) -> Option<String> {
+    if depth >= MAX_WINDOW_SPLIT_DEPTH {
+        return None;
+    }
+    let (kql_older, kql_newer) = split_kql_window_halves(kql)?;
+    let r1 = execute_query_with_retries(full_url, bearer_token, &kql_older).ok().or_else(|| {
+        execute_window_split_recursive(full_url, bearer_token, &kql_older, depth + 1)
+    });
+    let r2 = execute_query_with_retries(full_url, bearer_token, &kql_newer).ok().or_else(|| {
+        execute_window_split_recursive(full_url, bearer_token, &kql_newer, depth + 1)
+    });
+    match (r1, r2) {
+        (Some(b1), Some(b2)) => merge_log_analytics_tables(&b1, &b2),
+        (None, Some(b2)) => {
+            eprintln!(
+                "tokprof: WARNING: older half of split Log Analytics window exceeded limits; returning newer half only (narrow --since for complete history)"
+            );
+            Some(b2)
+        }
+        (Some(b1), None) => {
+            eprintln!(
+                "tokprof: WARNING: newer half of split Log Analytics window exceeded limits; returning older half only (narrow --since for complete history)"
+            );
+            Some(b1)
+        }
+        (None, None) => None,
+    }
 }
 
 fn execute_query_with_retries(
