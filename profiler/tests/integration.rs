@@ -1467,6 +1467,7 @@ fn test_tokprof_deep_audit_hardening_invariants() {
     use tokprof::parse_request::{parse_request, sorted_json};
     use tokprof::parse_response::{usage_anthropic, SSEParser};
     use tokprof::report::csv_quote;
+    #[cfg(unix)]
     use tokprof::store::atomic_write_0600;
 
     // TP-063: reject conflicting comma-separated Content-Length values
