@@ -1,6 +1,6 @@
 ---
 created: 2026-11-03
-updated: 2026-12-03
+updated: 2026-12-22
 dateSource: git
 title: 리소스
 description: 토큰을 절약하는 데 도움이 되는 리포지토리, 논문, 문서입니다. 2026-11-03에 존재 여부를 확인하여 엄선했습니다.
@@ -53,6 +53,7 @@ sidebar:
 | [ZongqianLi/Prompt-Compression-Survey](https://github.com/ZongqianLi/Prompt-Compression-Survey) | 프롬프트 압축 방법을 정리한 서베이입니다(NAACL 2025). |
 | [sriinnu/clipforge-PAKT](https://github.com/sriinnu/clipforge-PAKT) | JSON, YAML, CSV, Markdown을 무손실 방식을 우선하여 압축합니다. |
 | [ISON-format/ison](https://github.com/ISON-format/ison) | LLM 데이터용으로 토큰 효율이 높은 JSON 대체 형식입니다. |
+| [aaqilmohamedkt/claude-limit-saver](https://github.com/aaqilmohamedkt/claude-limit-saver) | 로컬에서 동작하는 의존성 없는 Rust CLI로, Claude에 보내기 전에 프롬프트/컨텍스트를 압축하고 로그 중복을 제거하며 JSON을 축소하고 토큰을 추정합니다. 안전 모드에서는 펜스 코드 블록을 건드리지 않습니다. |
 
 ## 간결한 응답 스타일과 측정 기반 평가
 

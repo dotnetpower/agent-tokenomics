@@ -1,6 +1,6 @@
 ---
 created: 2026-11-03
-updated: 2026-12-03
+updated: 2026-12-22
 dateSource: git
 title: Resources
 description: Repositories, papers, and docs for saving tokens. Curated and checked for existence on 2026-11-03.
@@ -53,6 +53,7 @@ Read the license and data-handling notes, and review before using them with priv
 | [ZongqianLi/Prompt-Compression-Survey](https://github.com/ZongqianLi/Prompt-Compression-Survey) | Survey of prompt-compression methods (NAACL 2025). |
 | [sriinnu/clipforge-PAKT](https://github.com/sriinnu/clipforge-PAKT) | Lossless-first compression for JSON, YAML, CSV, Markdown. |
 | [ISON-format/ison](https://github.com/ISON-format/ison) | Token-efficient JSON alternative for LLM data. |
+| [aaqilmohamedkt/claude-limit-saver](https://github.com/aaqilmohamedkt/claude-limit-saver) | Local zero-dependency Rust CLI that compresses prompts/context, dedupes logs, compacts JSON, and estimates tokens before sending to Claude; safe mode leaves fenced code untouched. |
 
 ## Terse style and measured evaluation
 
